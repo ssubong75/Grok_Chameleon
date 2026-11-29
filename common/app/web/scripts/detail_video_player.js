@@ -1,4 +1,6 @@
 // Detail video player, extend range, and active playback
+  const detailVideoRanges = new Map();
+
   function formatVideoTime(seconds) {
     const safe = Number.isFinite(seconds) && seconds > 0 ? seconds : 0;
     const total = Math.floor(safe);
@@ -225,6 +227,15 @@
     // Keep the stored audio lossless and play a decoded WAV alongside the video.
     const nativeAudio = window.grokChameleonNative;
     let losslessAudio = null, losslessUrl = "", losslessTimer = 0;
+    let losslessSeekTarget = null;
+    const seekVideo = (time) => {
+      if (losslessAudio && losslessAudio.readyState >= 1 && time < losslessAudio.duration) {
+        losslessAudio.pause();
+        losslessSeekTarget = time;
+        losslessAudio.currentTime = time;
+      }
+      video.currentTime = time;
+    };
     const syncLosslessAudio = () => {
       if (!losslessAudio) return;
       if (!player.isConnected) {
@@ -239,12 +250,16 @@
         losslessAudio.pause();
         return;
       }
-      if (losslessAudio.paused || Math.abs(losslessAudio.currentTime - video.currentTime) > 0.15) {
+      const preparedSeek = losslessSeekTarget !== null
+        && Math.abs(losslessSeekTarget - video.currentTime) <= 0.05;
+      losslessSeekTarget = null;
+      const tolerance = losslessAudio.paused ? 0.03 : 0.15;
+      if (!preparedSeek && Math.abs(losslessAudio.currentTime - video.currentTime) > tolerance) {
         losslessAudio.currentTime = video.currentTime;
       }
       if (losslessAudio.paused) losslessAudio.play().catch(() => {});
     };
-    for (const event of ["play", "pause", "seeking", "seeked", "timeupdate", "volumechange", "ratechange", "ended"]) {
+    for (const event of ["play", "playing", "pause", "seeking", "seeked", "timeupdate", "volumechange", "ratechange", "ended"]) {
       video.addEventListener(event, syncLosslessAudio);
     }
     if (nativeAudio?.audioPeaks && nativeAudio?.readAudioFile) {
@@ -298,7 +313,7 @@
     `;
 
     player.append(video, controls);
-    bindDetailVideoPlayer(player, prefix, item);
+    bindDetailVideoPlayer(player, prefix, item, seekVideo);
     bindDetailMediaZoom(player, video);
     return player;
   }
@@ -315,7 +330,6 @@
       startDetailTimeline(detailAudioEditor);
       return;
     }
-    video.loop = true;
     video.autoplay = true;
     const play = () => {
       if (!video.isConnected || screen_state.current_screen !== `${prefix}_detail`) return;
@@ -323,7 +337,6 @@
         startDetailTimeline(detailAudioEditor);
         return;
       }
-      video.loop = true;
       video.play().catch(() => {});
     };
     if (video.readyState >= 2) {
@@ -349,7 +362,7 @@
     }
   }
 
-  function bindDetailVideoPlayer(player, prefix, item = null) {
+  function bindDetailVideoPlayer(player, prefix, item, seekVideo) {
     if (!player || player.dataset.bound === "1") return;
     player.dataset.bound = "1";
     const video = player.querySelector(".custom-video");
@@ -366,6 +379,14 @@
     const durationLabel = player.querySelector("[data-duration]");
     const timeLabel = player.querySelector(".video-time");
     const seekTicks = player.querySelector("[data-seek-ticks]");
+    if (!video) return;
+    const mediaKey = mediaItemKey(item) || video.src;
+    let range = detailVideoRanges.get(prefix);
+    if (!mediaKey || range?.mediaKey !== mediaKey) {
+      range = { mediaKey, a: null, b: null };
+      detailVideoRanges.set(prefix, range);
+    }
+    let hideTimer, volumeTimer;
     let frameQueue = Promise.resolve();
     const stepFrame = (direction) => {
       frameQueue = frameQueue.then(() => stepDetailVideoFrame(player, direction, prefix, item))
@@ -373,15 +394,23 @@
       showControls();
     };
     document.addEventListener("keydown", event => {
-      if (!isActive() || !["ArrowLeft", "ArrowRight"].includes(event.key)) return;
-      if (event.ctrlKey || event.metaKey || event.altKey) return;
+      if (!isActive() || event.defaultPrevented || event.isComposing
+        || event.ctrlKey || event.metaKey || event.altKey) return;
       const target = event.target;
-      if (target?.closest?.("textarea, select, [contenteditable='true'], input:not(.video-seek)")) return;
+      if (event.code === "Space" || event.key === " ") {
+        if (detailAudioEditor?.video === video || target?.isContentEditable
+          || target?.closest?.("textarea, select, input:not([type='range']), dialog, [role='dialog']")) return;
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        if (!event.repeat) playBtn.click();
+        return;
+      }
+      if (!["ArrowLeft", "ArrowRight"].includes(event.key)
+        || target?.closest?.("textarea, select, [contenteditable='true'], input:not(.video-seek)")) return;
       event.preventDefault();
       event.stopImmediatePropagation();
       stepFrame(event.key === "ArrowLeft" ? -1 : 1);
     }, true);
-    const points = { a: null, b: null, hideTimer: null, volumeTimer: null };
     // Keep fullscreen on the stable media surface. The player itself is replaced whenever a
     // different thumbnail is selected, while the surface remains mounted for the whole detail
     // view; using the surface therefore lets thumbnail navigation change media without leaving
@@ -394,7 +423,37 @@
     const isActive = () => player.isConnected && (isCurrentDetailPlayer() || isExpanded());
     let tickKey = "";
     let unavailableHandled = false;
-    if (!video) return;
+    let rangeTimer = null;
+    let seekPreview = false;
+    const activeRangeEnd = () => {
+      if (detailAudioEditor?.video === video || range.a === null || range.b === null
+        || !Number.isFinite(video.duration)) return null;
+      const end = Math.min(range.b, video.duration);
+      return end > range.a ? end : null;
+    };
+    const clearRangeTimer = () => {
+      window.clearTimeout(rangeTimer);
+      rangeTimer = null;
+    };
+    const syncRangePlayback = (current, end) => {
+      if (end === null || video.loop || !isActive() || video.paused || video.ended || video.seeking) {
+        clearRangeTimer();
+        return current;
+      }
+      const remaining = end - current;
+      if (remaining <= 0) {
+        clearRangeTimer();
+        seekVideo(range.a);
+        return range.a;
+      }
+      if (rangeTimer === null && video.readyState >= 3 && video.playbackRate > 0) {
+        rangeTimer = window.setTimeout(() => {
+          rangeTimer = null;
+          sync();
+        }, Math.max(8, remaining / video.playbackRate * 1000));
+      }
+      return current;
+    };
 
     const renderTicks = (duration) => {
       if (!seekTicks) return;
@@ -431,9 +490,9 @@
 
     const showControls = () => {
       player.classList.remove("controls-hidden");
-      window.clearTimeout(points.hideTimer);
+      window.clearTimeout(hideTimer);
       if (!video.paused || isExpanded()) {
-        points.hideTimer = window.setTimeout(() => {
+        hideTimer = window.setTimeout(() => {
           player.classList.add("controls-hidden");
         }, 2700);
       }
@@ -441,8 +500,8 @@
 
     const showVolume = () => {
       player.classList.add("volume-visible");
-      window.clearTimeout(points.volumeTimer);
-      points.volumeTimer = window.setTimeout(() => {
+      window.clearTimeout(volumeTimer);
+      volumeTimer = window.setTimeout(() => {
         player.classList.remove("volume-visible");
       }, 1800);
     };
@@ -458,12 +517,14 @@
 
     const sync = () => {
       const duration = Number.isFinite(video.duration) ? video.duration : 0;
-      const current = Number.isFinite(video.currentTime) ? video.currentTime : 0;
       const editing = detailAudioEditor?.video === video;
-      const hasAbPoint = !editing && (points.a !== null || points.b !== null);
+      const rangeEnd = activeRangeEnd();
+      if (!editing) video.loop = rangeEnd === null || (range.a === 0 && rangeEnd === duration);
+      const current = syncRangePlayback(Number.isFinite(video.currentTime) ? video.currentTime : 0, rangeEnd);
+      const hasAbPoint = !editing && (range.a !== null || range.b !== null);
       renderTicks(duration);
       if (hasAbPoint && currentLabel && durationLabel) {
-        currentLabel.textContent = `A ${points.a === null ? "--" : formatVideoTime(points.a)} - B ${points.b === null ? "--" : formatVideoTime(points.b)}`;
+        currentLabel.textContent = `A ${range.a === null ? "--" : formatVideoTime(range.a)} - B ${range.b === null ? "--" : formatVideoTime(range.b)}`;
         if (separatorLabel) {
           separatorLabel.hidden = true;
           separatorLabel.textContent = "";
@@ -495,7 +556,7 @@
         timeLabel?.classList.remove("is-ab-time");
         timeLabel?.classList.remove("is-extend-time");
       }
-      if (seekInput) {
+      if (seekInput && !seekPreview) {
         seekInput.value = duration ? String(Math.round((current / duration) * 1000)) : "0";
         seekInput.style.setProperty("--range-progress", `${duration ? Math.max(0, Math.min(100, (current / duration) * 100)) : 0}%`);
       }
@@ -507,12 +568,8 @@
       if (volumeLabel) volumeLabel.textContent = String(volume);
       setDetailVideoButtonIcon(playBtn, video.paused ? "play" : "pause", video.paused ? "Play" : "Pause");
       setDetailVideoButtonIcon(muteBtn, video.muted ? "muted" : "volume", video.muted ? "Unmute" : "Mute");
-      aBtn?.classList.toggle("active", points.a !== null);
-      bBtn?.classList.toggle("active", points.b !== null);
-      if (!editing && points.a !== null && points.b !== null && current >= points.b) {
-        video.currentTime = points.a;
-        if (!video.paused) video.play().catch(() => {});
-      }
+      aBtn?.classList.toggle("active", range.a !== null);
+      bBtn?.classList.toggle("active", range.b !== null);
       if (editing) paintDetailTimelineChrome(detailAudioEditor);
     };
 
@@ -542,8 +599,26 @@
       handleUnavailableImagineRemoteMedia(player, item, mediaUrl, postPath).catch((error) => console.warn(error));
     });
     video.addEventListener("timeupdate", sync);
+    video.addEventListener("playing", sync);
+    video.addEventListener("seeked", sync);
+    video.addEventListener("seeking", clearRangeTimer);
+    video.addEventListener("waiting", clearRangeTimer);
+    video.addEventListener("ratechange", () => {
+      clearRangeTimer();
+      sync();
+    });
+    video.addEventListener("ended", () => {
+      clearRangeTimer();
+      if (!isActive() || video.loop || activeRangeEnd() === null) return;
+      seekVideo(range.a);
+      video.play().catch(() => {});
+    });
     video.addEventListener("play", () => {
       player.classList.add("controls-hidden");
+      const end = activeRangeEnd();
+      if (end !== null && (video.currentTime < range.a || video.currentTime >= end)) {
+        seekVideo(range.a);
+      }
       sync();
     });
     video.addEventListener("pause", () => {
@@ -578,8 +653,12 @@
     });
     const syncExtendFromSeekInput = () => {
       if (Number.isFinite(video.duration) && video.duration > 0) {
-        const nextTime = (Number(seekInput.value) / 1000) * video.duration;
-        video.currentTime = nextTime;
+        const position = (Number(seekInput.value) / 1000) * video.duration;
+        const end = activeRangeEnd();
+        const nextTime = !video.paused && end !== null && (position < range.a || position >= end)
+          ? range.a
+          : position;
+        if (video.currentTime !== nextTime) seekVideo(nextTime);
         syncDetailExtendFromSeek(video, nextTime);
         return true;
       }
@@ -587,25 +666,26 @@
       return false;
     };
 
-    seekInput?.addEventListener("input", () => {
-      syncExtendFromSeekInput();
+    seekInput?.addEventListener("input", event => {
+      if (event.defaultPrevented || detailAudioEditor?.video === video) return;
+      seekPreview = true;
+      seekInput.style.setProperty("--range-progress", `${Number(seekInput.value) / 10}%`);
       showControls();
     });
-    seekInput?.addEventListener("change", () => {
+    seekInput?.addEventListener("change", event => {
+      if (event.defaultPrevented || detailAudioEditor?.video === video) return;
+      seekPreview = false;
       syncExtendFromSeekInput();
+      sync();
       showControls();
     });
     seekInput?.addEventListener("pointerdown", () => {
       markDetailExtendUserSeek();
       showControls();
     });
-    seekInput?.addEventListener("pointerup", () => {
-      requestAnimationFrame(syncExtendFromSeekInput);
-      showControls();
-    });
-    seekInput?.addEventListener("click", () => {
-      requestAnimationFrame(syncExtendFromSeekInput);
-      showControls();
+    seekInput?.addEventListener("pointercancel", () => {
+      seekPreview = false;
+      sync();
     });
     seekInput?.addEventListener("keydown", (event) => {
       if (["ArrowLeft", "ArrowRight", "Home", "End", "PageUp", "PageDown"].includes(event.key)) {
@@ -628,13 +708,16 @@
       showControls();
     });
     aBtn?.addEventListener("click", () => {
-      points.a = points.a === null ? video.currentTime || 0 : null;
-      if (points.a !== null && points.b !== null && points.b <= points.a) points.b = null;
+      range.a = range.a === null ? video.currentTime || 0 : null;
+      if (range.a !== null && range.b !== null && range.b <= range.a) range.b = null;
+      clearRangeTimer();
       sync();
       showControls();
     });
     bBtn?.addEventListener("click", () => {
-      points.b = points.b === null ? Math.max(video.currentTime || 0, (points.a || 0) + 0.1) : null;
+      const end = Math.min(video.duration, Math.max(video.currentTime || 0, (range.a || 0) + 0.1));
+      range.b = range.b === null && Number.isFinite(end) && end > (range.a ?? 0) ? end : null;
+      clearRangeTimer();
       sync();
       showControls();
     });
@@ -651,9 +734,8 @@
         changeVolume(event.key === "ArrowUp" ? 0.05 : -0.05);
         return;
       }
-      const key = event.code === "Space" ? "space" : String(event.key || "").toLowerCase();
+      const key = String(event.key || "").toLowerCase();
       const shortcutMap = {
-        space: playBtn,
         m: muteBtn,
         a: aBtn,
         b: bBtn,
@@ -662,7 +744,7 @@
       if (!button) return;
       event.preventDefault();
       event.stopPropagation();
-      button.click();
+      if (!event.repeat) button.click();
       showControls();
     });
     player.addEventListener("wheel", (event) => {
