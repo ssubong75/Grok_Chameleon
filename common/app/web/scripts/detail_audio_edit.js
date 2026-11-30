@@ -162,7 +162,6 @@ async function openDetailAudioEditor(prefix) {
     picture,
     sparePicture,
     shownPicture: video,
-    joinChecks: new Map(),
     mediaUrl: video.currentSrc || video.src,
     time: Number(video.currentTime) || 0,
     running: false,
@@ -1240,31 +1239,6 @@ function stopDetailTimeline(editor) {
   paintDetailTimelineChrome(editor);
 }
 
-// Join checks are derived from the current timeline, never written to a clip.
-function detailPreviewJoin(editor, right) {
-  if (editor.gesture || !detailAudioNative()?.previewVideoJoin) return 0;
-  const clips = [...editor.videoClips].sort((a, b) => a.start - b.start);
-  if (clips.some((c, i) => i && c.start < clips[i - 1].start + clips[i - 1].duration - 1e-7)) return 0;
-  const left = clips[clips.indexOf(right) - 1];
-  if (!left || left.source === right.source || Math.abs(left.start + left.duration - right.start) >= 1e-7) return 0;
-  const describe = clip => ({source: clip.source || "original", inPoint: clip.inPoint, duration: clip.duration});
-  const pair = [describe(left), describe(right)];
-  const key = JSON.stringify(pair);
-  if (!editor.joinChecks.has(key)) {
-    const entry = {cut: null};
-    if (editor.joinChecks.size >= 100) editor.joinChecks.delete(editor.joinChecks.keys().next().value);
-    editor.joinChecks.set(key, entry);
-    detailAudioNative().previewVideoJoin({url: editor.payload.url, left: pair[0], right: pair[1]})
-      .then(cut => { entry.cut = Number.isFinite(cut) && cut > 0 ? cut : 0; }, () => { entry.cut = 0; })
-      .then(() => {
-        if (detailAudioEditor !== editor || editor.gesture) return;
-        if (editor.pendingPicture) presentDetailTimeline(editor, editor.running);
-        else if (editor.activeClip && editor.shownPicture) prewarmDetailPicture(editor, editor.activeClip, editor.shownPicture);
-      });
-  }
-  return editor.joinChecks.get(key).cut;
-}
-
 function prepareDetailPicture(element, url, local) {
   if (url && element.dataset.src !== url) {
     element.pause();
@@ -1283,13 +1257,11 @@ function prewarmDetailPicture(editor, clip, element) {
   const end = clip.start + clip.duration;
   const next = detailVideoClipAt(editor, end + 1e-8);
   if (!next || next === clip || Math.abs(next.start - end) >= 1e-7) return;
-  const cut = detailPreviewJoin(editor, next);
-  if (cut === null) return;
   if (next.source === "original") {
-    if (element !== editor.video) prepareDetailPicture(editor.video, "", next.inPoint + cut);
+    if (element !== editor.video) prepareDetailPicture(editor.video, "", next.inPoint);
   } else if (next.mediaUrl) {
     const idle = element === editor.picture ? editor.sparePicture : editor.picture;
-    prepareDetailPicture(idle, next.mediaUrl, next.inPoint + cut);
+    prepareDetailPicture(idle, next.mediaUrl, next.inPoint);
   }
 }
 
@@ -1313,21 +1285,13 @@ function presentDetailTimeline(editor, playing) {
     editor.shownPicture = null;
     return;
   }
-  const cut = detailPreviewJoin(editor, clip);
-  const offset = time - clip.start;
-  if (cut === null && offset < 0.1) {
-    previous?.pause();
-    editor.pendingPicture = true;
-    return;
-  }
-  const skipped = cut > 0 && offset < cut;
-  const local = clip.inPoint + (skipped ? cut : offset);
+  const local = clip.inPoint + time - clip.start;
   const element = external
     ? (pictures.find(candidate => candidate.dataset.src === clip.mediaUrl && !candidate.error)
       || pictures.find(candidate => candidate !== previous))
     : editor.video;
   const switching = editor.activeClip !== clip || previous !== element;
-  if (switching || !playing || skipped || Math.abs(element.currentTime - local) > 0.18) {
+  if (switching || !playing || Math.abs(element.currentTime - local) > 0.18) {
     if (!prepareDetailPicture(element, external ? clip.mediaUrl : "", local)) {
       previous?.pause();
       editor.pendingPicture = !element.error;
@@ -1339,10 +1303,6 @@ function presentDetailTimeline(editor, playing) {
       if (editor.black) editor.black.hidden = false;
       return;
     }
-  }
-  if (skipped) {
-    editor.time = clip.start + cut;
-    editor.previewNodes.forEach(node => node.element.pause());
   }
   for (const picture of pictures) picture.classList.toggle("is-shown", picture === element);
   editor.video.classList.toggle("audio_edit_source_hidden", external);

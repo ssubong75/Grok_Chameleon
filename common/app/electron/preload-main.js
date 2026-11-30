@@ -48,9 +48,6 @@ contextBridge.exposeInMainWorld("grokChameleonNative", {
   leaveCaptureFullscreen() {
     return ipcRenderer.invoke("grok-chameleon:leave-capture-fullscreen");
   },
-  previewVideoJoin(payload) {
-    return ipcRenderer.invoke("grok-chameleon:preview-video-join", payload || {});
-  },
   localAudioPeaks(payload) {
     return ipcRenderer.invoke("grok-chameleon:local-audio-peaks", payload || {});
   },

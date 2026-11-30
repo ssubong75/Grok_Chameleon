@@ -4305,7 +4305,7 @@ ipcMain.handle("grok-chameleon:open-imagine-usage", async (_event, payload = {})
 });
 
 const { extractAudio } = require("./extract-audio");
-const { audioPeaks, localAudioPeaks, readLocalAudio, saveAudioEdit, previewVideoJoin, extractVideoFrame } = require("./audio-edit");
+const { audioPeaks, localAudioPeaks, readLocalAudio, saveAudioEdit, extractVideoFrame } = require("./audio-edit");
 function audioEditDeps() {
   return {
     serverBase: SERVER_BASE, resolveSource: localCardPreviewSource, fetchJson,
@@ -4484,10 +4484,6 @@ ipcMain.handle("grok-chameleon:capture-fullscreen-video", async (event, payload 
   } finally {
     await fs.promises.rm(tempDir, { recursive: true, force: true });
   }
-});
-ipcMain.handle("grok-chameleon:preview-video-join", async (event, payload = {}) => {
-  assertAppSender(event);
-  return previewVideoJoin(payload, audioEditDeps());
 });
 ipcMain.handle("grok-chameleon:local-audio-peaks", async (event, payload = {}) => {
   assertAppSender(event);
