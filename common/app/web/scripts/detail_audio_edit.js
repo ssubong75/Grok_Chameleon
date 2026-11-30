@@ -146,6 +146,8 @@ async function openDetailAudioEditor(prefix) {
     magnetic: true,
     selectRange: false,
     target: "both",
+    timelineZoom: 1,
+    timelineStart: 0,
     selection: null,
     selectedClipIds: [],
     audioClips: [],
@@ -329,6 +331,22 @@ function bindDetailAudioEditor(editor) {
       drawDetailAudioEditor();
     });
   });
+  editor.canvas.addEventListener("wheel", (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    if (!editor.duration || !event.deltaY || editor.gesture) return;
+
+    const rect = editor.canvas.getBoundingClientRect();
+    const ratio = detailAudioPointerRatio(event, rect);
+    const view = detailAudioViewport(editor, rect.width);
+    const delta = event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? 120 : 1);
+    const scale = Math.exp(-Math.max(-240, Math.min(240, delta)) / 300);
+    const maxZoom = Math.max(1, Math.min(64, editor.duration / 0.25));
+    editor.timelineZoom = Math.max(1, Math.min(maxZoom, editor.timelineZoom * scale));
+    editor.timelineStart = view.start + ratio * (view.span - editor.duration / editor.timelineZoom);
+    editor.timelineStart = detailAudioViewport(editor, rect.width).start;
+    drawDetailAudioEditor();
+  }, { passive: false });
   editor.canvas.addEventListener("pointermove", (event) => {
     if (editor.gesture) return;
     if (detailAudioHandleAt(event)) editor.canvas.style.cursor = "ew-resize";
@@ -501,11 +519,24 @@ function restoreDetailAudioHistory(redo = false) {
   paintDetailTimelineChrome(editor);
 }
 
+function detailAudioViewport(editor, width) {
+  const duration = editor.duration || 1;
+  const span = duration / (editor.timelineZoom || 1);
+  const start = Math.max(0, Math.min(duration - span, editor.timelineStart || 0));
+  const pixelsPerSecond = Math.max(width, 1) / span;
+  return { start, span, pixelsPerSecond, toX: time => (time - start) * pixelsPerSecond };
+}
+
+function detailAudioPointerRatio(event, rect) {
+  return Math.min(1, Math.max(0, (event.clientX - rect.left) / Math.max(rect.width, 1)));
+}
+
 function detailAudioTimeAt(event) {
   const editor = detailAudioEditor;
+  if (!editor.duration) return 0;
   const rect = editor.canvas.getBoundingClientRect();
-  const ratio = Math.min(1, Math.max(0, (event.clientX - rect.left) / Math.max(rect.width, 1)));
-  return ratio * editor.duration;
+  const { start, span } = detailAudioViewport(editor, rect.width);
+  return start + detailAudioPointerRatio(event, rect) * span;
 }
 
 function detailAudioSelectionRange() {
@@ -618,7 +649,7 @@ function moveDetailAudioGesture(event) {
     }
     else return;
   }
-  const seconds = (dx / Math.max(editor.canvas.getBoundingClientRect().width, 1)) * editor.duration;
+  const seconds = dx / detailAudioViewport(editor, editor.canvas.getBoundingClientRect().width).pixelsPerSecond;
   if (gesture.mode === "move" || gesture.mode === "copy") {
     applyDetailAudioShift(gesture, seconds);
     return;
@@ -763,7 +794,7 @@ function snapDetailAudioDelta(bases, delta) {
   const editor = detailAudioEditor;
   if (!editor.magnetic) return delta;
   const width = Math.max(editor.canvas.getBoundingClientRect().width, 1);
-  const threshold = Math.max(0.05, (10 / width) * editor.duration);
+  const threshold = Math.max(0.05, 10 / detailAudioViewport(editor, width).pixelsPerSecond);
   const points = [0];
   editor.videoClips.forEach((clip) => {
     if (bases.has(clip.id)) return;
@@ -1339,7 +1370,7 @@ function snapDetailAudioTime(time, ignoreIds = null) {
   const editor = detailAudioEditor;
   if (!editor?.magnetic) return Math.max(0, time);
   const width = Math.max(editor.canvas.getBoundingClientRect().width, 1);
-  const threshold = Math.max(0.05, (10 / width) * editor.duration);
+  const threshold = Math.max(0.05, 10 / detailAudioViewport(editor, width).pixelsPerSecond);
   const points = [0];
   editor.videoClips.forEach((clip) => {
     if (ignoreIds?.has(clip.id)) return;
@@ -1357,8 +1388,7 @@ function snapDetailAudioTime(time, ignoreIds = null) {
   return Math.max(0, best);
 }
 
-function detailAudioGuides(editor, width) {
-  const duration = editor.duration || 1;
+function detailAudioGuides(editor, viewport) {
   const guides = [];
   const seen = new Set();
   const add = (clip) => {
@@ -1367,8 +1397,8 @@ function detailAudioGuides(editor, width) {
     seen.add(key);
     guides.push({
       clip,
-      left: (clip.start / duration) * width,
-      span: Math.max(1, (clip.duration / duration) * width),
+      left: viewport.toX(clip.start),
+      span: Math.max(1, clip.duration * viewport.pixelsPerSecond),
     });
   };
   editor.audioClips.forEach(add);
@@ -1381,12 +1411,12 @@ function detailAudioGuides(editor, width) {
   return guides;
 }
 
-function detailEditableAudioGuides(editor, width) {
+function detailEditableAudioGuides(editor, viewport) {
   return detailAudioGuides({
     ...editor,
     audioClips: editor.target === "video" ? [] : editor.audioClips,
     videoClips: editor.target === "audio" ? [] : editor.videoClips,
-  }, width);
+  }, viewport);
 }
 
 function detailAudioHandleRects(guide, height) {
@@ -1406,17 +1436,18 @@ function detailAudioHandleAt(event) {
   if (!editor?.canvas) return null;
   const rect = editor.canvas.getBoundingClientRect();
   const x = event.clientX - rect.left;
+  const viewport = detailAudioViewport(editor, rect.width);
   const trackId = detailAudioTrackAt(event);
   const rowHeight = rect.height / detailAudioTracks(editor).length;
   const y = event.clientY - rect.top - detailAudioTracks(editor).indexOf(trackId) * rowHeight;
   const range = trackId === (editor.activeAudioTrack || 1) ? detailAudioSelectionRange() : null;
   const rangeHandles = range ? detailAudioHandleRects({
-    left: range.start / editor.duration * rect.width,
-    span: (range.end - range.start) / editor.duration * rect.width,
+    left: viewport.toX(range.start),
+    span: (range.end - range.start) * viewport.pixelsPerSecond,
   }, rowHeight).map(handle => ({ ...handle, selection: true })) : [];
   const selected = editor.selection?.materialized ? new Set(editor.selection.clipIds) : new Set();
   const view = {...editor, audioClips:editor.audioClips.filter(clip => detailAudioTrackId(clip) === trackId), videoClips:editor.videoClips.filter(clip => detailAudioTrackId(clip) === trackId)};
-  const handles = [...rangeHandles, ...detailEditableAudioGuides(view, rect.width)
+  const handles = [...rangeHandles, ...detailEditableAudioGuides(view, viewport)
     .filter(guide => !selected.has(guide.clip.id))
     .flatMap((guide) => detailAudioHandleRects(guide, rowHeight))];
   return handles.find((handle) => x >= handle.x - 4 && x <= handle.x + handle.w + 4 && y >= handle.y - 4 && y <= handle.y + handle.h + 4) || null;
@@ -1439,7 +1470,7 @@ function detailAudioEdgeAt(time) {
   const editor = detailAudioEditor;
   if (!editor?.duration) return null;
   const width = Math.max(editor.canvas.getBoundingClientRect().width, 1);
-  const threshold = Math.max(0.05, (8 / width) * editor.duration);
+  const threshold = Math.max(0.05, 8 / detailAudioViewport(editor, width).pixelsPerSecond);
   const clips = [];
   if (editor.target !== "video") clips.push(...editor.audioClips.filter(clip => detailAudioTrackId(clip) === (editor.activeAudioTrack || 1)));
   if (editor.target !== "audio") clips.push(...editor.videoClips.filter(clip => detailAudioTrackId(clip) === (editor.activeAudioTrack || 1)));
@@ -1541,45 +1572,50 @@ function smoothDetailAudioSeries(values) {
   return current;
 }
 
-function drawDetailAudioWave(context, editor, rect, duration) {
-  editor.audioClips.forEach((clip) => drawDetailAudioClipWave(context, clip, rect, duration));
+function drawDetailAudioWave(context, editor, rect, viewport) {
+  editor.audioClips.forEach((clip) => drawDetailAudioClipWave(context, clip, rect, viewport));
 }
 
-function drawDetailAudioClipWave(context, clip, rect, duration) {
-  if (!clip.peaks?.length || clip.duration <= 0 || duration <= 0) return;
-  const left = (clip.start / duration) * rect.width;
-  const width = Math.max(1, (clip.duration / duration) * rect.width);
+function drawDetailAudioClipWave(context, clip, rect, viewport) {
+  if (!clip.peaks?.length || clip.duration <= 0) return;
+  const left = viewport.toX(clip.start);
+  const width = Math.max(1, clip.duration * viewport.pixelsPerSecond);
+  if (left >= rect.width || left + width <= 0) return;
   const step = 3;
+  // Keep enough offscreen samples for smoothing at either edge of the view.
+  const first = Math.max(0, (Math.floor(-left / step) - 2) * step);
+  const lastX = Math.min(width, rect.width - left + 2 * step);
   const samples = [];
   const span = Math.max(0.001, clip.mediaDuration || clip.duration);
   const gain = Math.min(4, Math.max(0, clip.gain ?? 1));
-  for (let x = 0; x <= width; x += step) {
-    const local = clip.inPoint + (x / Math.max(width, 1)) * clip.duration;
+  for (let x = first; x <= lastX; x += step) {
+    const local = clip.inPoint + (x / width) * clip.duration;
     const index = Math.min(clip.peaks.length - 1, Math.max(0, Math.floor((local / span) * clip.peaks.length)));
     samples.push(Math.min(1, (clip.peaks[index] || 0) * gain));
   }
+  const sampleX = index => left + Math.min(width, first + index * step);
   const smooth = smoothDetailAudioSeries(samples);
   const mid = rect.height / 2;
   const maxHeight = rect.height * 0.42;
   const heightAt = (amplitude) => Math.min(maxHeight, Math.max(0, amplitude * maxHeight));
   context.beginPath();
   smooth.forEach((amplitude, index) => {
-    const x = left + Math.min(width, index * step);
+    const x = sampleX(index);
     const y = mid - heightAt(amplitude);
     if (index === 0) {
       context.moveTo(x, y);
       return;
     }
-    const previousX = left + Math.min(width, (index - 1) * step);
+    const previousX = sampleX(index - 1);
     const previousY = mid - heightAt(smooth[index - 1]);
     context.quadraticCurveTo(previousX, previousY, (previousX + x) / 2, (previousY + y) / 2);
   });
   const last = smooth.length - 1;
-  context.lineTo(left + Math.min(width, last * step), mid + heightAt(smooth[last] || 0));
+  context.lineTo(sampleX(last), mid + heightAt(smooth[last] || 0));
   for (let index = last - 1; index >= 0; index -= 1) {
-    const x = left + Math.min(width, index * step);
+    const x = sampleX(index);
     const y = mid + heightAt(smooth[index]);
-    const previousX = left + Math.min(width, (index + 1) * step);
+    const previousX = sampleX(index + 1);
     const previousY = mid + heightAt(smooth[index + 1]);
     context.quadraticCurveTo(previousX, previousY, (previousX + x) / 2, (previousY + y) / 2);
   }
@@ -1590,14 +1626,14 @@ function drawDetailAudioClipWave(context, clip, rect, duration) {
   context.fillRect(left, mid - 0.3, width, 0.6);
 }
 
-function drawDetailVLabels(context, editor, rect, duration) {
+function drawDetailVLabels(context, editor, rect, viewport) {
   const labeled = new Set();
   const draw = (clip) => {
     const index = Number(clip.vIndex) || 0;
-    if (!index || labeled.has(index) || duration <= 0) return;
+    if (!index || labeled.has(index)) return;
     labeled.add(index);
-    const left = (clip.start / duration) * rect.width;
-    const span = Math.max(1, (clip.duration / duration) * rect.width);
+    const left = viewport.toX(clip.start);
+    const span = Math.max(1, clip.duration * viewport.pixelsPerSecond);
     context.save();
     context.beginPath();
     context.rect(left, 0, span, rect.height);
@@ -1657,18 +1693,18 @@ function drawDetailAudioEditor() {
 
 function drawDetailAudioTrack(context, editor, rect, trackId) {
   const view = {...editor, audioClips:editor.audioClips.filter(clip => detailAudioTrackId(clip) === trackId), videoClips:editor.videoClips.filter(clip => detailAudioTrackId(clip) === trackId)};
-  const duration = editor.duration || 1;
+  const viewport = detailAudioViewport(editor, rect.width);
   const range = trackId === (editor.activeAudioTrack || 1) ? detailAudioSelectionRange() : null;
   const selected = editor.selection?.materialized ? new Set(editor.selection.clipIds) : new Set();
-  const guides = detailEditableAudioGuides(view, rect.width).filter(guide => !selected.has(guide.clip.id));
-  detailAudioGuides(view, rect.width).forEach((guide) => {
+  const guides = detailEditableAudioGuides(view, viewport).filter(guide => !selected.has(guide.clip.id));
+  detailAudioGuides(view, viewport).forEach((guide) => {
     context.fillStyle = "rgba(0, 0, 0, 0.55)";
     context.fillRect(guide.left, 0, guide.span, rect.height);
   });
-  drawDetailAudioWave(context, view, rect, duration);
+  drawDetailAudioWave(context, view, rect, viewport);
   view.videoClips.forEach((clip) => {
-    const x = (clip.start / duration) * rect.width;
-    const width = (clip.duration / duration) * rect.width;
+    const x = viewport.toX(clip.start);
+    const width = clip.duration * viewport.pixelsPerSecond;
     context.fillStyle = clip.source && clip.source !== "original" ? "rgba(196, 196, 196, 0.9)" : "rgba(255, 255, 255, 0.85)";
     context.fillRect(x, rect.height - 3, Math.max(1, width), 2);
   });
@@ -1681,8 +1717,8 @@ function drawDetailAudioTrack(context, editor, rect, trackId) {
     });
   });
   if (range) {
-    const left = (range.start / duration) * rect.width;
-    const width = ((range.end - range.start) / duration) * rect.width;
+    const left = viewport.toX(range.start);
+    const width = (range.end - range.start) * viewport.pixelsPerSecond;
     context.save();
     context.strokeStyle = "#fff";
     context.lineWidth = 1;
@@ -1699,10 +1735,10 @@ function drawDetailAudioTrack(context, editor, rect, trackId) {
       context.fillRect(handle.x, handle.y, handle.w, handle.h);
     });
   }
-  const playhead = Math.min(rect.width, Math.max(0, (detailAudioNow() / duration) * rect.width));
+  const playhead = viewport.toX(detailAudioNow());
   context.fillStyle = "#fff";
   context.fillRect(playhead, 0, 1.5, rect.height);
-  drawDetailVLabels(context, view, rect, duration);
+  drawDetailVLabels(context, view, rect, viewport);
 }
 
 function syncDetailAudioPreview() {
