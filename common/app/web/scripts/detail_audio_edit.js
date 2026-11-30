@@ -146,6 +146,7 @@ async function openDetailAudioEditor(prefix) {
     magnetic: true,
     selectRange: false,
     target: "both",
+    waveformZoom: 1,
     timelineZoom: 1,
     timelineStart: 0,
     selection: null,
@@ -334,13 +335,21 @@ function bindDetailAudioEditor(editor) {
   editor.canvas.addEventListener("wheel", (event) => {
     event.preventDefault();
     event.stopPropagation();
-    if (!editor.duration || !event.deltaY || editor.gesture) return;
+    // Some platforms remap Shift+wheel to horizontal wheel events.
+    const wheelDelta = event.deltaY || (event.shiftKey ? event.deltaX : 0);
+    if (!editor.duration || !wheelDelta || editor.gesture) return;
+
+    const delta = wheelDelta * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? 120 : 1);
+    const scale = Math.exp(-Math.max(-240, Math.min(240, delta)) / 300);
+    if (event.shiftKey) {
+      editor.waveformZoom = Math.max(0.25, Math.min(16, editor.waveformZoom * scale));
+      drawDetailAudioEditor();
+      return;
+    }
 
     const rect = editor.canvas.getBoundingClientRect();
     const ratio = detailAudioPointerRatio(event, rect);
     const view = detailAudioViewport(editor, rect.width);
-    const delta = event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? 120 : 1);
-    const scale = Math.exp(-Math.max(-240, Math.min(240, delta)) / 300);
     const maxZoom = Math.max(1, Math.min(64, editor.duration / 0.25));
     editor.timelineZoom = Math.max(1, Math.min(maxZoom, editor.timelineZoom * scale));
     editor.timelineStart = view.start + ratio * (view.span - editor.duration / editor.timelineZoom);
@@ -1573,10 +1582,10 @@ function smoothDetailAudioSeries(values) {
 }
 
 function drawDetailAudioWave(context, editor, rect, viewport) {
-  editor.audioClips.forEach((clip) => drawDetailAudioClipWave(context, clip, rect, viewport));
+  editor.audioClips.forEach((clip) => drawDetailAudioClipWave(context, clip, rect, viewport, editor.waveformZoom));
 }
 
-function drawDetailAudioClipWave(context, clip, rect, viewport) {
+function drawDetailAudioClipWave(context, clip, rect, viewport, waveformZoom) {
   if (!clip.peaks?.length || clip.duration <= 0) return;
   const left = viewport.toX(clip.start);
   const width = Math.max(1, clip.duration * viewport.pixelsPerSecond);
@@ -1597,7 +1606,7 @@ function drawDetailAudioClipWave(context, clip, rect, viewport) {
   const smooth = smoothDetailAudioSeries(samples);
   const mid = rect.height / 2;
   const maxHeight = rect.height * 0.42;
-  const heightAt = (amplitude) => Math.min(maxHeight, Math.max(0, amplitude * maxHeight));
+  const heightAt = (amplitude) => Math.min(maxHeight, Math.max(0, amplitude * maxHeight * waveformZoom));
   context.beginPath();
   smooth.forEach((amplitude, index) => {
     const x = sampleX(index);
