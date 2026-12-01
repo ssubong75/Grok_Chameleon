@@ -32,6 +32,17 @@ def packets(source):
 
 with tempfile.TemporaryDirectory(prefix="gc-video-tools-") as temporary:
     work = Path(temporary)
+    # Detail editor probes attached WAV files before decoding their waveform.
+    wav = work / "첨부_float.wav"
+    subprocess.run([ffmpeg, "-v", "error", "-i", str(fixture), "-map", "0:a:0",
+                    "-vn", "-c:a", "pcm_f32le", str(wav)], check=True, timeout=30)
+    wav_info = json.loads(subprocess.check_output([
+        ffprobe, "-v", "error", "-show_entries", "format=duration:stream=codec_name,codec_type",
+        "-of", "json", str(wav),
+    ]))
+    assert float(wav_info["format"]["duration"]) > 0
+    assert any(s["codec_name"] == "pcm_f32le" and s["codec_type"] == "audio"
+               for s in wav_info["streams"])
     sources = [work / "1.mp4", work / "2.mp4"]
     for source in sources:
         shutil.copyfile(fixture, source)

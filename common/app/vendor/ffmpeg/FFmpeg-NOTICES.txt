@@ -10,7 +10,12 @@ Binary: https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1/ffm
 Build/source information: https://github.com/eugeneware/ffmpeg-static/releases/tag/b6.1.1
 
 H.264 conversion uses libx264. GPL license texts are in COPYING.GPL.
-Existing LGPL ffprobe builds retain COPYING.LGPLv2.1.
+Mac LGPL ffprobe build retains COPYING.LGPLv2.1.
+Windows ffprobe: FFmpeg 6.1.1 essentials, Gyan static GPL v3 build.
+Binary: https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1/ffprobe-win32-x64
+Build/source information: https://github.com/eugeneware/ffmpeg-static/releases/tag/b6.1.1
+License: COPYING.GPL (GPL v3 text below).
+ffprobe.exe SHA256: 3a7e2dc003dc2cd1472827e4c7c4f056ae1ae0ae7c5bbc580c99b49827351ba4
 
 ffmpeg SHA256: 77d2c853f431318d55ec02676d9b2f185ebfdddb9f7677a251fbe453affe025a
 ffmpeg.exe SHA256: 04e1307997530f9cf2fe35cba2ca7e8875ca91da02f89d6c7243df819c94ad00
