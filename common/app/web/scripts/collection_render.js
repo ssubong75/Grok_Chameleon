@@ -44,6 +44,19 @@
   }
 
 
+  function collectionPostPathTitle(post) {
+    const postPath = String(post?.folder_path || "");
+    const collection = library_state.collections
+      .filter((item) => postPath.startsWith(`${String(item.path || "").replace(/\/$/, "")}/`))
+      .sort((left, right) => String(right.path || "").length - String(left.path || "").length)[0];
+    if (!collection) return post?.title || readableName(post?.folderName) || "Item";
+    const root = String(collection.path || "").replace(/\/$/, "");
+    const relativePath = postPath.startsWith(`${root}/`) ? postPath.slice(root.length + 1) : "";
+    const segments = relativePath.split("/").filter(Boolean).map((segment) => readableName(segment));
+    return [collection.name || readableName(collection.id), ...segments].filter(Boolean).join(" / ");
+  }
+
+
   // Double-clicking a category or group on the collection main screen shows the cards of every
   // item below it. The scope stays set until an item is opened by itself.
   function collectionSecondMainAggregate() {
@@ -245,7 +258,7 @@
       : currentPosts;
     collectionSecondMainStablePosts = posts;
     list.setAttribute("aria-busy", String(loading));
-    if (title) title.textContent = post ? post.title || readableName(post.folderName) : "Item";
+    if (title) title.textContent = post ? collectionPostPathTitle(post) : "Item";
 
     if (!posts.length && loading) {
       replaceSecondMainWithMessage(list, "Loading . . .");

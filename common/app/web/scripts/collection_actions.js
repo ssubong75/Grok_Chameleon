@@ -256,6 +256,38 @@
         library_state.selectedItems?.delete?.(selectionKey);
       }
       if (!library_state.selectedItems?.size) library_state.cardSelectionScreen = "";
+      if (!isLikedReferenceSaveContext(sources) && screen_state.current_screen === "2nd_main") {
+        const destinationCollection = library_state.collections.find((item) => item.path === targetCollectionPath);
+        if (destinationCollection && typeof openCollectionAggregate === "function") {
+          if (!targetPostPath) {
+            openCollectionAggregate(
+              destinationCollection,
+              "category",
+              destinationCollection.path,
+              destinationCollection.name || readableName(destinationCollection.id),
+            );
+          } else {
+            const destinationPost = (destinationCollection.posts || [])
+              .find((post) => post.folder_path === targetPostPath);
+            if (destinationPost?.folder_role === "collection_group") {
+              openCollectionAggregate(
+                destinationCollection,
+                "group",
+                destinationPost.folder_path,
+                collectionPostPathTitle(destinationPost),
+              );
+            } else if (destinationPost) {
+              library_state.collectionSecondMainAggregate = null;
+              library_state.selectedCollectionPostPath = destinationPost.folder_path;
+              library_state.collectionActionLevel = "second";
+              replaceCurrentBrowserHistoryState();
+              selectLibraryPost(destinationPost, { loadFull: false });
+              renderSecondMain(destinationPost);
+              openScreen("2nd_main", "b_collection_nav_btn");
+            }
+          }
+        }
+      }
       if (typeof syncCardSelectionControls === "function") syncCardSelectionControls();
       toast(isLikedReferenceSaveContext(sources) ? "Saved to Collection." : "Moved to Collection.");
     } finally {
