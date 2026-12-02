@@ -99,7 +99,7 @@ function syncComposerScrollClearance() {
   if (!composer) return;
   const composerRect = composer.getBoundingClientRect();
   const visibleLists = [...document.querySelectorAll(
-    ".i_card_list, .b_card_list, .b_t2i_view_card_list, .search_card_list, .i_discover_card_list, .prompt_card_list, .second_main_card_list, .i_unsaved_card_list",
+    ".i_card_list, .b_card_list, .b_t2i_view_card_list, .search_card_list, .i_discover_card_list, .second_main_card_list, .i_unsaved_card_list",
   )]
     .filter((list) => !list.closest("[hidden]") && list.getBoundingClientRect().height > 0);
   const clearance = Math.max(16, ...visibleLists.map((list) => {
@@ -141,7 +141,6 @@ for (const screenId of [
   "search_main",
   "i_discover_main",
   "i_unsaved_main",
-  "prompt_main",
   "2nd_main",
 ]) {
   const screen = document.getElementById(screenId);
@@ -308,7 +307,23 @@ document.getElementById("composer_send")?.addEventListener("click", () => {
 });
 
 document.getElementById("composer_save")?.addEventListener("click", () => {
-  openPromptSave();
+  const screen = screen_state.current_screen;
+  if (screen !== "b_detail" && screen !== "i_detail") {
+    showErrorPanel("Prompt update unavailable", "Open a locally saved post first.");
+    return;
+  }
+  const post = selectedLibraryPost();
+  const item = post?.items?.find((entry) => mediaItemKey(entry) === library_state.selectedDetailItemId);
+  if (!library_state.apiReady || !post?.folder_path || post.folder_path.startsWith("__")
+      || isTransientImagineRemotePost(post) || !item || !["image", "video"].includes(item.type)) {
+    showErrorPanel("Prompt update unavailable", "Select an image or video in a locally saved post first.");
+    return;
+  }
+  openPromptSave(null, {
+    postPath: post.folder_path,
+    itemId: mediaItemKey(item),
+    screen,
+  });
 });
 
 async function modifyBuildCardPrompt() {

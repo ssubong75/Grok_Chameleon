@@ -447,6 +447,7 @@
     const posts = [
         ...await scanCreatedArea(library_state.rootHandle, "created"),
         ...await scanCreatedArea(library_state.rootHandle, "upload"),
+        ...await scanCreatedArea(library_state.rootHandle, "reference"),
       ...collections.flatMap((collection) => collection.posts),
     ].sort(comparePostsByRecentActivity);
     const prompts = await scanPromptFiles(library_state.rootHandle);
@@ -986,8 +987,7 @@
     }
     try {
       const data = await qApi("/api/library/posts", {
-        scope: "build",
-        include_collections: true,
+        scope: "build_search",
         query: normalizedQuery,
         offset: reset ? 0 : library_state.indexedSearchBuildOffset,
         limit: 100,

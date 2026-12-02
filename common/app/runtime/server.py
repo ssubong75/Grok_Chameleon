@@ -27629,13 +27629,14 @@ def update_library_item_prompt(payload: dict) -> dict:
     post_dir = safe_join(root, str(payload.get("post_path") or ""))
     rel_path = post_dir.relative_to(root.resolve()).as_posix()
     context = indexed_post_context(rel_path)
+    preserve_post_source = payload.get("preserve_post_source") is True
     if not context or not post_dir.is_dir():
-        raise RuntimeError("Select a saved Build card.")
+        raise RuntimeError("Select a locally saved post." if preserve_post_source else "Select a saved Build card.")
     item_id = normalize_unicode_text(payload.get("item_id"))
     with build_post_save_lock(post_dir):
         post = post_from_folder(root, post_dir, context)
-        if not post or post.get("source") == "imagine":
-            raise RuntimeError("Select a saved Build card.")
+        if not post or (post.get("source") == "imagine" and not preserve_post_source):
+            raise RuntimeError("Select a locally saved post." if preserve_post_source else "Select a saved Build card.")
         item = next((entry for entry in post.get("items") or []
                      if normalize_unicode_text(media_item_key(entry)) == item_id), None)
         if not item or item.get("type") not in {"image", "video"}:
@@ -27646,7 +27647,7 @@ def update_library_item_prompt(payload: dict) -> dict:
             metadata = post_json_from_post(post)
         if not isinstance(metadata, dict):
             raise RuntimeError("Card metadata could not be read.")
-        if rel_path.startswith("collection/"):
+        if rel_path.startswith("collection/") and not preserve_post_source:
             metadata["origin_source"] = metadata.get("origin_source") or metadata.get("source") or "local"
             metadata["source"] = "build"
         raw_items = metadata.get("items", [])

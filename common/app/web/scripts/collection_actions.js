@@ -276,7 +276,6 @@
 
     let targetPath = "";
     let activeCollectionPath = "";
-    // "" is the Default group (category root).
     let activeGroupPath = "";
     const targetBlocked = (path) => sourcePaths.some((sourcePath) => (
       path === sourcePath || path.startsWith(`${sourcePath}/`)
@@ -348,12 +347,13 @@
         if (!collection) return "Choose a folder";
         const collectionName = collection.name || readableName(collection.id);
         const group = activeGroupPost(collection);
-        const groupName = group ? (readableName(group.folderName) || group.title || "Group") : "Default";
-        if (targetPath === collection.path) return `${collectionName} / Default`;
-        if (group && targetPath === group.folder_path) return `${collectionName} / ${groupName}`;
+        const parentLabel = group
+          ? `${collectionName} / ${readableName(group.folderName) || group.title || "Group"}`
+          : collectionName;
+        if (targetPath === collection.path || targetPath === group?.folder_path) return parentLabel;
         const post = directPosts(collection).find((item) => item.folder_path === targetPath);
         const itemName = readableName(post?.folderName) || post?.title || "Item";
-        return `${collectionName} / ${groupName} / ${itemName}`;
+        return `${parentLabel} / ${itemName}`;
       };
       const syncTarget = () => {
         const blocked = !targetPath || targetBlocked(targetPath);
@@ -431,25 +431,21 @@
         }
         const groups = collectionGroups(collection);
         if (activeGroupPath && !groups.some((post) => post.folder_path === activeGroupPath)) activeGroupPath = "";
-        const entries = [{ path: "", target: collection.path, name: "Default" }, ...groups.map((post) => ({
-          path: post.folder_path,
-          target: post.folder_path,
-          name: readableName(post.folderName) || post.title || "Group",
-        }))];
-        for (const entry of entries) {
+        for (const post of groups) {
+          const path = post.folder_path;
           const card = folderCard({
-            path: entry.target,
-            label: entry.name,
-            active: entry.path === activeGroupPath,
-            disabled: targetBlocked(entry.target),
+            path,
+            label: readableName(post.folderName) || post.title || "Group",
+            active: path === activeGroupPath,
+            disabled: targetBlocked(path),
             primary: true,
           });
-          card.dataset.groupPath = entry.path;
+          card.dataset.groupPath = path;
           card.addEventListener("click", () => {
-            activeGroupPath = entry.path;
-            selectTarget(entry.target, collection.path, "group");
+            activeGroupPath = path;
+            selectTarget(path, collection.path, "group");
           });
-          card.addEventListener("dblclick", () => mergeDestination(entry.target));
+          card.addEventListener("dblclick", () => mergeDestination(path));
           groupList.append(card);
         }
       };
@@ -570,7 +566,6 @@
       || firstMoveCollectionPath();
     let selectedSecondPath = "";
     let collectionSelected = !selectedPrimaryPath;
-    // Group level inside the selected category: "" is the Default group (category root).
     let selectedGroupPath = selectedPrimaryPath && selectedPrimaryPath === library_state.selectedCollectionPath
       ? library_state.selectedCollectionGroupPath || ""
       : "";
@@ -696,7 +691,6 @@
       if (groupButton) groupButton.disabled = !selectedPrimaryPath;
       if (itemButton) itemButton.disabled = !selectedPrimaryPath;
       if (makeButton) makeButton.disabled = !collectionSelected && !selectedPrimaryPath;
-      // Default group is the category root and cannot be renamed or deleted, same as the sidebar.
       const actionPath = collectionSelected ? selectedPrimaryPath : groupSelected ? selectedGroupPath : selectedSecondPath;
       if (renameButton) renameButton.disabled = !actionPath;
       if (deleteButton) deleteButton.disabled = !actionPath;
@@ -950,35 +944,33 @@
       }
       const groups = dialogGroups(collection);
       if (selectedGroupPath && !groups.some((post) => post.folder_path === selectedGroupPath)) selectedGroupPath = "";
-      const entries = [{ path: "", name: "Default" }, ...groups.map((post) => ({
-        path: post.folder_path,
-        name: readableName(post.folderName) || post.title || "Group",
-      }))];
-      for (const entry of entries) {
+      for (const post of groups) {
+        const path = post.folder_path;
         const card = document.createElement("button");
-        card.className = `primary-folder-card${entry.path === selectedGroupPath ? " active" : ""}`;
+        card.className = `primary-folder-card${path === selectedGroupPath ? " active" : ""}`;
         card.type = "button";
-        card.dataset.groupPath = entry.path;
+        card.dataset.groupPath = path;
         card.innerHTML = `${collectionFolderCardIconHtml()}<span class="folder-card-copy"><strong></strong></span>`;
-        card.querySelector("strong").textContent = entry.name;
+        card.querySelector("strong").textContent = readableName(post.folderName) || post.title || "Group";
         card.addEventListener("click", () => {
-          selectedGroupPath = entry.path;
+          selectedGroupPath = path;
           selectedSecondPath = "";
           collectionSelected = false;
           groupSelected = true;
-          renderGroups();
+          for (const button of groupList.querySelectorAll("[data-group-path]")) {
+            button.classList.toggle("active", button === card);
+          }
           renderSecondary();
         });
         card.addEventListener("dblclick", () => {
-          selectedGroupPath = entry.path;
+          selectedGroupPath = path;
           if (saveMode) return;
-          // Same as dropping onto a group in the sidebar: the group (or the category root for Default) becomes the parent.
           moveToCollectionTarget({
             sourcePost,
             sourcePosts,
             itemKey,
             targetCollectionPath: selectedPrimaryPath,
-            targetPostPath: entry.path,
+            targetPostPath: path,
           }).catch((error) => showErrorPanel("Move failed", error?.message || "Move failed."));
         });
         groupList.append(card);
@@ -1025,8 +1017,21 @@
           selectedGroupPath = "";
           collectionSelected = false;
           groupSelected = false;
-          renderPrimary();
+          for (const button of primaryList.querySelectorAll(".primary-folder-card")) {
+            button.classList.toggle("active", button === card);
+          }
+          renderGroups();
           renderSecondary();
+        });
+        card.addEventListener("dblclick", () => {
+          if (saveMode) return;
+          moveToCollectionTarget({
+            sourcePost,
+            sourcePosts,
+            itemKey,
+            targetCollectionPath: collection.path,
+            targetPostPath: "",
+          }).catch((error) => showErrorPanel("Move failed", error?.message || "Move failed."));
         });
         card.addEventListener("dragstart", (event) => {
           event.dataTransfer.effectAllowed = "move";
@@ -1118,7 +1123,7 @@
       });
       if (!folderName) return;
       // Same request the sidebar sends: groups are category children with folder_role collection_group,
-      // items go into the selected group (or the category root for Default).
+      // items go into the selected group or directly into the category.
       qApi("/api/collection/create", {
         name: folderName,
         parent_path: collectionSelected ? "" : groupSelected ? selectedPrimaryPath : (selectedGroupPath || selectedPrimaryPath),
@@ -1225,8 +1230,6 @@
       });
       applyLibrarySnapshot(data);
       if (target.level === "group") {
-        collectionDefaultGroupCategory = library_state.selectedCollectionPath;
-        collectionDefaultGroupSelected = false;
         library_state.selectedCollectionGroupPath = data.selected_collection_group_path || "";
         library_state.collectionActionLevel = "group";
         if (library_state.libraryIndexEnabled) await loadIndexedCollectionPosts(library_state.selectedCollectionPath, { force: true });
@@ -1269,7 +1272,7 @@
   async function renameCollectionFolder() {
     const target = selectedCollectionActionTarget();
     if (!target.path) {
-      setLibraryMessage(target.level === "group" ? "Select a named group. Default cannot be renamed." : "Select a category or item.");
+      setLibraryMessage(target.level === "group" ? "Select a group to rename." : "Select a category or item.");
       return;
     }
     const label = collectionKindLabel(target.level);
@@ -1300,7 +1303,7 @@
   async function deleteCollectionFolder() {
     const target = selectedCollectionActionTarget();
     if (!target.path) {
-      setLibraryMessage(target.level === "group" ? "Select a named group. Default cannot be deleted." : "Select a category or item.");
+      setLibraryMessage(target.level === "group" ? "Select a group to delete." : "Select a category or item.");
       return;
     }
     const label = collectionKindLabel(target.level);
@@ -1316,8 +1319,7 @@
       applyLibrarySnapshot(data);
       if (target.level === "group") {
         library_state.selectedCollectionGroupPath = "";
-        collectionDefaultGroupSelected = true;
-        library_state.collectionActionLevel = "group";
+        library_state.collectionActionLevel = "first";
         if (library_state.libraryIndexEnabled) await loadIndexedCollectionPosts(library_state.selectedCollectionPath, { force: true });
         renderCollectionFolders();
       }

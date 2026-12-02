@@ -45,7 +45,6 @@
     <script src="./scripts/imagine_main.js?v=20260809-3" defer></script>
     <script src="./scripts/card_actions.js" defer></script>
     <script src="./scripts/collection_render.js" defer></script>
-    <script src="./scripts/prompt_render.js" defer></script>
     <script src="./scripts/search_render.js" defer></script>
     <script src="./scripts/prompt_account.js?v=20260815-sync1" defer></script>
     <script src="./scripts/collection_utils.js" defer></script>
@@ -100,12 +99,7 @@
               <span class="nav_icon reference_nav_icon" aria-hidden="true">R</span>
               <span>Reference</span>
             </button>
-            <button id="prompt_main_btn" class="nav_item nav_sub_item" type="button">
-              <span class="nav_icon suit_nav_icon" aria-hidden="true">♠</span>
-              <span>Prompt</span>
-            </button>
-            <div class="nav_spacer" aria-hidden="true"></div>
-            <button id="search_btn" class="nav_item search_btn" type="button">
+            <button id="search_btn" class="nav_item nav_sub_item search_btn" type="button" aria-label="Search">
               <span class="nav_icon search_nav_icon" aria-hidden="true"></span>
               <span>Search</span>
             </button>
@@ -117,10 +111,6 @@
             <button id="library_backup_btn" class="nav_item open_folder_btn library_backup_btn" type="button">
               <img src="./assets/icons/library-backup.svg" alt="" />
               <span>Library Sync</span>
-            </button>
-            <button id="folder_btn" class="nav_item nav_sub_item open_folder_btn" type="button">
-              <img src="./assets/icons/folder-open.svg" alt="" />
-              <span>Open Folder</span>
             </button>
             <div class="sidebar_library_spacer" aria-hidden="true"></div>
             <button id="set_library_path_btn" class="nav_item set_library_path_btn" type="button">
@@ -468,22 +458,8 @@
           <div class="b_detail_meta" title="Prompt"><span>Prompt</span></div>
         </section>
 
-        <section id="prompt_main" class="prompt_main" hidden aria-label="Prompt main">
-          <header class="prompt_main_header">
-            <div class="prompt_title_row">
-              <h2><button class="prompt_title_btn" type="button">Prompt</button></h2>
-              <button class="prompt_write_btn" type="button"><span aria-hidden="true">+</span> Write</button>
-              <p class="prompt_count">0 items</p>
-            </div>
-          </header>
-          <section class="card_list prompt_card_list" aria-label="Prompts">
-
-          </section>
-        </section>
-
         <section id="prompt_save" class="prompt_save" hidden aria-label="New prompt">
           <article class="prompt_save_card" role="dialog" aria-modal="true" aria-label="New prompt">
-            <input class="prompt_save_title" type="text" placeholder="Prompt title" aria-label="Prompt title" />
             <div class="prompt_save_split">
               <textarea class="prompt_save_text prompt_save_original" aria-label="Prompt content" placeholder="Write a prompt..."></textarea>
               <div class="prompt_save_divider_box" aria-hidden="true"><span></span></div>
@@ -517,7 +493,7 @@
               </div>
               <div class="prompt_save_actions_right">
                 <button id="prompt_save_cancel" class="ghost_btn prompt_save_cancel" type="button">Cancel</button>
-                <button id="prompt_save_confirm" class="primary_btn prompt_save_confirm" type="button">Save</button>
+                <button id="prompt_save_confirm" class="primary_btn prompt_save_confirm" type="button" hidden>Save</button>
               </div>
             </div>
           </article>

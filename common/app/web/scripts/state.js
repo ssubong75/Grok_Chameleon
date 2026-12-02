@@ -21,7 +21,6 @@ document.documentElement.classList.toggle("platform-macos", isMacRenderer);
     "2nd_main",
     "i_detail",
     "b_detail",
-    "prompt_main",
     "usage",
     "library_backup",
   ];
@@ -32,7 +31,6 @@ document.documentElement.classList.toggle("platform-macos", isMacRenderer);
       "b_build_btn",
       "b_collection_nav_btn",
       "reference_nav_btn",
-      "prompt_main_btn",
       "account_usage_btn",
       "library_backup_btn",
   ];
@@ -49,7 +47,6 @@ document.documentElement.classList.toggle("platform-macos", isMacRenderer);
   const workspace = document.querySelector(".workspace");
   const sidebarOpenBtn = document.getElementById("sidebarOpenBtn");
   const sidebarCloseBtn = document.getElementById("sidebarCloseBtn");
-  const folderBtn = document.getElementById("folder_btn");
   const setLibraryPathBtn = document.getElementById("set_library_path_btn");
   const searchBtnElement = document.getElementById("search_btn");
   const searchInput = document.getElementById("searchInput");

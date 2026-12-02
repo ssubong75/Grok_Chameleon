@@ -880,6 +880,18 @@ def collections(root: Path) -> list[dict]:
     return result
 
 
+def _prompt_search_values(record: dict):
+    metadata = record.get("metadata")
+    metadata = metadata if isinstance(metadata, dict) else {}
+    imagine = metadata.get("imagine")
+    imagine = imagine if isinstance(imagine, dict) else {}
+    for fields in (record, metadata, imagine):
+        for key in ("prompt", "original_prompt", "originalPrompt"):
+            value = fields.get(key)
+            if isinstance(value, str) and value:
+                yield value
+
+
 def query_posts(
     root: Path,
     *,
@@ -899,7 +911,9 @@ def query_posts(
     clauses: list[str] = []
     parameters: list[object] = []
     normalized_scope = str(scope or "all").lower()
-    if normalized_scope in {"build", "build_main"}:
+    if normalized_scope == "build_search":
+        clauses.append("(build_visible = 1 OR job_parent_visible = 1 OR area = 'reference')")
+    elif normalized_scope in {"build", "build_main"}:
         # Build Main always combines generated cards, collection media and job sources.
         clauses.append("(build_visible = 1 OR job_parent_visible = 1)")
         if normalized_scope == "build" and not include_collections:
@@ -923,11 +937,31 @@ def query_posts(
             clauses.append("parent_path_key = ?")
             parameters.append(parent_value)
     search = str(query or "").strip().lower()
-    if search:
-        pattern = f"%{search}%"
+    if search and normalized_scope == "build_search":
+        search = unicodedata.normalize("NFC", search)
+
+        def text_matches(value):
+            return isinstance(value, str) and search in unicodedata.normalize("NFC", value).lower()
+
+        def post_prompts_match(data):
+            post = _json_dict(data)
+            if any(text_matches(value) for value in _prompt_search_values(post)):
+                return True
+            items = post.get("items")
+            return isinstance(items, list) and any(
+                text_matches(value)
+                for item in items if isinstance(item, dict)
+                for value in _prompt_search_values(item)
+            )
+
+        # Match a whole post row, so several matching media never add duplicate cards.
         clauses.append(
-            "(LOWER(title) LIKE ? OR LOWER(prompt) LIKE ? OR LOWER(path_key) LIKE ?)"
+            "(text_matches(title) OR text_matches(prompt) OR text_matches(path_key) "
+            "OR post_prompts_match(data_json))"
         )
+    elif search:
+        pattern = f"%{search}%"
+        clauses.append("(LOWER(title) LIKE ? OR LOWER(prompt) LIKE ? OR LOWER(path_key) LIKE ?)")
         parameters.extend((pattern, pattern, pattern))
     where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
     if recent_first:
@@ -939,6 +973,9 @@ def query_posts(
     safe_offset = max(0, int(offset or 0))
     safe_limit = min(5000, max(1, int(limit or 60)))
     with _connection(root) as connection:
+        if search and normalized_scope == "build_search":
+            connection.create_function("text_matches", 1, text_matches, deterministic=True)
+            connection.create_function("post_prompts_match", 1, post_prompts_match, deterministic=True)
         count_row = connection.execute(
             f"SELECT COUNT(*) AS count FROM library_posts{where}",
             tuple(parameters),

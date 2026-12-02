@@ -273,19 +273,18 @@ function detailDefaultSelectedItem(post) {
   return ordered[ordered.length - 1] || post?.items?.[0] || null;
 }
 
-function detailItemPrompt(item) {
+function detailPromptValues(item) {
   const metadata = item?.metadata && typeof item.metadata === "object" ? item.metadata : {};
   const imagine = metadata.imagine && typeof metadata.imagine === "object" ? metadata.imagine : {};
-  return item?.prompt
-    || item?.original_prompt
-    || item?.originalPrompt
-    || metadata.prompt
-    || metadata.original_prompt
-    || metadata.originalPrompt
-    || imagine.prompt
-    || imagine.original_prompt
-    || imagine.originalPrompt
-    || "";
+  return [
+    item?.prompt, item?.original_prompt, item?.originalPrompt,
+    metadata.prompt, metadata.original_prompt, metadata.originalPrompt,
+    imagine.prompt, imagine.original_prompt, imagine.originalPrompt,
+  ];
+}
+
+function detailItemPrompt(item) {
+  return detailPromptValues(item).find(Boolean) || "";
 }
 
 function detailPromptFor(post, item = selectedDetailItem(post)) {

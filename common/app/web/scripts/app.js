@@ -40,7 +40,6 @@
     "imagine_main.js",
     "card_actions.js",
     "collection_render.js",
-    "prompt_render.js",
     "prompt_account.js",
     "collection_utils.js",
     "collection_actions.js",

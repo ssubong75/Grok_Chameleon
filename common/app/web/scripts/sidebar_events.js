@@ -17,7 +17,6 @@ function clearSidebarSearchQuery() {
     renderSourceCards("imagine");
   }
   if (typeof renderBuildT2iViewCards === "function") renderBuildT2iViewCards();
-  if (typeof renderPromptCards === "function") renderPromptCards();
   return true;
 }
 
@@ -52,7 +51,6 @@ function cardListForRefreshScreen(screenId) {
   if (screenId === "b_main") return document.querySelector(".b_card_list");
   if (screenId === "collection_main") return document.querySelector(".collection_1st_card_list");
   if (screenId === "2nd_main") return document.querySelector(".second_main_card_list");
-  if (screenId === "prompt_main") return document.querySelector(".prompt_card_list");
   if (screenId === "search_main") return document.querySelector(".search_card_list");
   return null;
 }
@@ -139,11 +137,6 @@ async function refreshCurrentMainView(screenId = screen_state.account_visible ? 
     renderSecondMain();
     return;
   }
-  if (screenId === "prompt_main") {
-    await refreshLocalLibrarySnapshot();
-    renderPromptCards();
-    return;
-  }
   if (screenId === "search_main") {
     await refreshLocalLibrarySnapshot();
     renderSearchResults();
@@ -169,7 +162,7 @@ document.getElementById("titleImagineBtn")?.addEventListener("click", async () =
     );
     showMainRefreshLoading(screenId);
     await waitForRefreshPaint();
-    const localView = ["b_main", "b_detail", "collection_main", "2nd_main", "reference_main", "prompt_main", "search_main"].includes(screenId);
+    const localView = ["b_main", "b_detail", "collection_main", "2nd_main", "reference_main", "search_main"].includes(screenId);
     if (localView) {
       await refreshCurrentMainView();
     } else {
@@ -276,11 +269,6 @@ document.getElementById("reference_nav_btn")?.addEventListener("click", () => {
   openScreen("reference_main", "reference_nav_btn");
 });
 
-document.getElementById("prompt_main_btn")?.addEventListener("click", () => {
-  clearSidebarSearchQuery();
-  openScreen("prompt_main", "prompt_main_btn");
-});
-
 document.getElementById("account_usage_btn")?.addEventListener("click", () => {
   clearSidebarSearchQuery();
   openUsagePage().catch((error) => setLibraryMessage(error.message || "Usage page failed."));
@@ -319,30 +307,6 @@ const syncResponsiveSidebarState = (event = compactSidebarMedia) => {
 compactSidebarMedia.addEventListener("change", syncResponsiveSidebarState);
 syncResponsiveSidebarState();
 
-document.getElementById("folder_btn")?.addEventListener("click", async () => {
-  if (library_state.apiReady) {
-    if (library_state.rootPath) {
-      const activeScreen = window.screen || {};
-      await qApi("/api/open-library-folder", {
-        screen_work_area: {
-          left: Number(activeScreen.availLeft) || 0,
-          top: Number(activeScreen.availTop) || 0,
-          width: Number(activeScreen.availWidth) || 0,
-          height: Number(activeScreen.availHeight) || 0,
-        },
-      });
-    } else {
-      setLibraryMessage("Set Library Path first.");
-    }
-    return;
-  }
-  if (library_state.rootHandle) {
-    await scanLibrary();
-  } else {
-    setLibraryMessage("Set Library Path first.");
-  }
-});
-
 document.getElementById("set_library_path_btn")?.addEventListener("click", async () => {
   await chooseLibraryPath();
 });
@@ -365,7 +329,6 @@ const sidebarActiveButtonIdForCurrentScreen = () => {
   if (screen_state.current_screen === "b_main" || screen_state.current_screen === "b_t2i_view_main") return screen_state.current_b_nav_btn || "b_build_btn";
   if (screen_state.current_screen === "collection_main" || screen_state.current_screen === "2nd_main") return "b_collection_nav_btn";
   if (screen_state.current_screen === "reference_main") return "reference_nav_btn";
-  if (screen_state.current_screen === "prompt_main") return "prompt_main_btn";
   if (screen_state.current_screen === "usage") return "account_usage_btn";
   if (screen_state.current_screen === "i_detail") return screen_state.current_i_nav_btn || "i_imagine_nav_btn";
   if (screen_state.current_screen === "b_detail") return screen_state.current_b_nav_btn || "b_build_btn";
@@ -410,7 +373,6 @@ const applySearchQuery = () => {
   renderSourceCards("build");
   renderBuildT2iViewCards();
   renderSourceCards("imagine");
-  renderPromptCards();
   if (screen_state.current_screen === "search_main") renderSearchResults();
   syncSearchState();
 };

@@ -1173,6 +1173,10 @@ html.landscape_six_card_grid .workspace .card_list {
   color: #fff;
 }
 
+.prompt_save_actions .prompt_save_confirm[hidden] {
+  display: none;
+}
+
 .prompt_save_actions .prompt_save_confirm:not(:disabled):hover {
   border-color: var(--prompt-teal);
   background: rgb(45 212 191 / 0.16);

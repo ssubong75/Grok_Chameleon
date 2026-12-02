@@ -1,17 +1,21 @@
 // Library/account/file/media helpers
-  function openPromptSave(prompt = null) {
+  let promptSaveItemTarget = null;
+
+  function openPromptSave(prompt = null, itemTarget = null) {
     if (!promptSave) return;
-    const titleInput = promptSave.querySelector(".prompt_save_title");
+    const saveButton = document.getElementById("prompt_save_confirm");
+    const closeButton = document.getElementById("prompt_save_cancel");
     const promptInput = promptSave.querySelector(".prompt_save_original");
     const translationInput = promptSave.querySelector(".prompt_save_translation");
     const currentPrompt = normalizeNfcText(
       prompt ? prompt.text || "" : document.getElementById("composer_input")?.value || "",
     );
-    promptSave.dataset.editFileName = prompt?.file_name || "";
-    promptSave.dataset.editPromptId = prompt?.id || "";
-    promptSave.classList.toggle("editing_prompt", Boolean(prompt));
-    promptSave.setAttribute("aria-label", prompt ? "Edit prompt" : "New prompt");
-    if (titleInput) titleInput.value = normalizeNfcText(prompt?.title || "");
+    promptSaveItemTarget = itemTarget;
+    const dialogLabel = itemTarget ? "Edit post prompt" : "Prompt translation";
+    promptSave.setAttribute("aria-label", dialogLabel);
+    promptSave.querySelector("[role=dialog]")?.setAttribute("aria-label", dialogLabel);
+    if (saveButton) saveButton.hidden = !itemTarget;
+    if (closeButton) closeButton.textContent = itemTarget ? "Cancel" : "Close";
     if (promptInput) promptInput.value = currentPrompt;
     if (translationInput) translationInput.value = normalizeNfcText(prompt?.translation || "");
     resetPromptTranslationDialog({
@@ -30,7 +34,7 @@
         input.scrollLeft = 0;
         if (typeof input.setSelectionRange === "function") input.setSelectionRange(0, 0);
       }
-      (prompt ? promptInput : titleInput)?.focus({ preventScroll: true });
+      promptInput?.focus({ preventScroll: true });
     });
   }
 
@@ -39,9 +43,7 @@
     cancelPromptTranslationWork();
     closePromptTranslationLanguageMenu();
     promptSave.hidden = true;
-    promptSave.dataset.editFileName = "";
-    promptSave.dataset.editPromptId = "";
-    promptSave.classList.remove("editing_prompt");
+    promptSaveItemTarget = null;
   }
 
   function syncCollectionRows() {

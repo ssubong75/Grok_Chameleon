@@ -333,9 +333,11 @@
 
 /* Input Row */
 .composer_input_row {
+  --composer-attach-column: 48px;
+  --composer-send-column: 48px;
   position: relative;
   display: grid;
-  grid-template-columns: 48px auto minmax(0, 1fr) 48px;
+  grid-template-columns: var(--composer-attach-column) auto minmax(0, 1fr) var(--composer-send-column);
   gap: 10px;
   align-items: end;
 }
@@ -481,6 +483,24 @@
 .composer_save:hover,
 .composer_save:focus-visible {
   color: var(--accent);
+}
+
+.workspace:is(
+  .i_detail_open,
+  .i_discover_main_open,
+  :has(#i_main:not([hidden]) :is(#i_imagine_tab_btn, #i_upload_image_btn).active)
+) {
+  & #composer_save {
+    display: none;
+  }
+
+  & .composer_input_row {
+    grid-template-columns: var(--composer-attach-column) minmax(0, 1fr) var(--composer-send-column);
+  }
+
+  & .composer:not(.prompt_expanded) .composer_input_row::before {
+    grid-column: 2;
+  }
 }
 
 .composer_mod {
@@ -1056,7 +1076,7 @@ body .app_shell .b_detail_open .composer:not(.prompt_expanded) .composer_input_r
   }
 
   .composer_input_row {
-    grid-template-columns: 48px auto minmax(0, 1fr) 44px;
+    --composer-send-column: 44px;
     gap: 8px;
   }
 
@@ -1151,7 +1171,8 @@ body .app_shell .b_detail_open .composer:not(.prompt_expanded) .composer_input_r
   }
 
   .composer_input_row {
-    grid-template-columns: 44px auto minmax(0, 1fr) 40px;
+    --composer-attach-column: 44px;
+    --composer-send-column: 40px;
     gap: 7px;
   }
 

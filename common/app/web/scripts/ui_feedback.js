@@ -128,7 +128,6 @@ const TOAST_FRAME_SELECTOR = [
   ".i_unsaved_main",
   ".collection_main",
   ".second_main",
-  ".prompt_main",
   ".usage",
 ].join(", ");
 

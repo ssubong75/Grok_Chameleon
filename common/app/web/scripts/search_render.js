@@ -11,6 +11,7 @@ function searchBuildPosts() {
     return library_state.indexedSearchBuildPosts || [];
   }
   const posts = (library_state.posts || []).filter((post) => {
+    if (post?.area === "reference") return true;
     if (typeof isBuildPost === "function") return isBuildPost(post);
     return post?.source !== "imagine";
   });
@@ -18,36 +19,38 @@ function searchBuildPosts() {
 }
 
 function searchImaginePosts() {
-  const remotePosts = Array.isArray(library_state.imagineRemotePosts)
-    ? library_state.imagineRemotePosts
-    : [];
+  const feedPosts = [
+    ...(library_state.imagineRemotePosts || []),
+    ...(library_state.imagineLikedPosts || []),
+    ...(library_state.imagineDiscoverPosts || []),
+  ];
   const searchPosts = Array.isArray(library_state.imagineSearchPosts)
     ? library_state.imagineSearchPosts
     : [];
   const merged = new Map();
-  for (const post of [...filterPostsBySearch(remotePosts), ...searchPosts]) {
+  for (const post of [...filterPostsBySearch(feedPosts), ...searchPosts]) {
     if (post?.folder_path) merged.set(post.folder_path, post);
   }
   return Array.from(merged.values());
 }
 
-function searchPromptItems() {
-  return typeof filterPromptsBySearch === "function"
-    ? filterPromptsBySearch(library_state.prompts || [])
-    : [];
-}
-
 function maybeLoadImagineForSearch() {
   if (!searchQueryActive()) return;
-  if (library_state.imagineRemoteLoaded || library_state.imagineRemoteLoading) return;
   if (typeof canLoadImagineSavedList !== "function" || !canLoadImagineSavedList()) return;
-  loadImagineSavedCards({ force: false })
-    .then(() => {
+  const sources = [
+    ["imagineRemote", loadImagineSavedCards],
+    ["imagineLiked", loadImagineLikedCards],
+    library_state.imagineDiscoverCacheLoaded
+      ? ["imagineDiscover", loadImagineDiscoverCards]
+      : ["imagineDiscoverCache", loadImagineDiscoverCacheCards],
+  ];
+  for (const [source, load] of sources) {
+    if (library_state[`${source}Loaded`] || library_state[`${source}Loading`]
+        || library_state[`${source}Error`]) continue;
+    load().then(() => {
       if (screen_state.current_screen === "search_main") renderSearchResults();
-    })
-    .catch(() => {
-      if (screen_state.current_screen === "search_main") renderSearchResults();
-    });
+    }).catch((error) => console.warn(error));
+  }
 }
 
 function resetImagineSearchResults() {
@@ -150,7 +153,6 @@ function renderSearchResults() {
   }
   const buildPosts = searchBuildPosts();
   const imaginePosts = searchImaginePosts();
-  const prompts = searchPromptItems();
   const backTarget = { screenId: "search_main", activeButtonId: "search_btn" };
   // Results page in as the user scrolls, so hand the list lazy specs rather than a node
   // per hit. Building nodes eagerly kept one in the DOM for every result ever loaded
@@ -158,11 +160,12 @@ function renderSearchResults() {
   const entries = [
     ...buildPosts.map((post) => virtualCardRenderSpecForPost(post, "b_card", backTarget)),
     ...imaginePosts.map((post) => virtualCardRenderSpecForPost(post, "i_card", backTarget)),
-    ...(typeof promptCardNode === "function"
-      ? prompts.map((prompt) => virtualCardRenderSpecForPrompt(prompt))
-      : []),
   ];
-  const loadingImagine = Boolean(library_state.imagineSearchLoading || library_state.imagineSearchScheduledQuery);
+  const loadingImagine = Boolean(
+    library_state.imagineSearchLoading || library_state.imagineSearchScheduledQuery
+    || library_state.imagineLikedLoading || library_state.imagineDiscoverLoading
+    || library_state.imagineDiscoverCacheLoading
+  );
   const loadingLocal = Boolean(library_state.libraryIndexEnabled && library_state.indexedSearchBuildLoading);
   const imagineError = String(library_state.imagineSearchError || "");
   if (!entries.length && (loadingImagine || loadingLocal)) {
@@ -177,7 +180,7 @@ function renderSearchResults() {
     });
   }
   const resultCount = library_state.libraryIndexEnabled
-    ? Number(library_state.indexedSearchBuildTotal || 0) + imaginePosts.length + prompts.length
+    ? Number(library_state.indexedSearchBuildTotal || 0) + imaginePosts.length
     : entries.length;
   if (count) count.textContent = `${resultCount} items`;
 }

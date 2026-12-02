@@ -1,13 +1,4 @@
 // Prompt main and prompt save dialog events
-document.querySelector(".prompt_write_btn")?.addEventListener("click", () => {
-  openPromptSave();
-});
-
-document.querySelector(".prompt_card_open")?.addEventListener("click", () => {
-  openScreen("prompt_main", "prompt_main_btn");
-  document.getElementById("composer_input")?.focus();
-});
-
 document.getElementById("prompt_save_cancel")?.addEventListener("click", () => {
   closePromptSave();
 });

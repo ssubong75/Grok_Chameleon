@@ -4,8 +4,6 @@
   let collectionSecondMainStablePosts = [];
   let collectionFolderGridStableScope = "";
   let collectionFolderGridStablePosts = [];
-  let collectionDefaultGroupCategory = "";
-  let collectionDefaultGroupSelected = false;
 
   function selectedCollectionPost() {
     if (!library_state.selectedCollectionPostPath) return null;
@@ -64,7 +62,6 @@
       return collectionChildPosts(collection, aggregate.path).filter((post) => post.folder_role !== "collection_group");
     }
     const direct = collectionDirectPosts(collection);
-    if (aggregate.kind === "default") return direct.filter((post) => post.folder_role !== "collection_group");
     const groups = direct.filter((post) => post.folder_role === "collection_group");
     return [
       ...direct.filter((post) => post.folder_role !== "collection_group"),
@@ -80,7 +77,6 @@
       const group = (aggregate.collection.posts || []).find((post) => post.folder_path === aggregate.path);
       return group ? [group] : [];
     }
-    if (aggregate.kind === "default") return [];
     return collectionDirectPosts(aggregate.collection).filter((post) => post.folder_role === "collection_group");
   }
 
@@ -102,7 +98,6 @@
 
   function rerenderCollectionAggregate(path) {
     if (library_state.collectionSecondMainAggregate?.path !== path) return;
-    // Same path is used by the category and its Default group; either way the view re-reads state.
     if (screen_state.current_screen === "2nd_main") renderSecondMain();
   }
 
@@ -528,8 +523,6 @@
       library_state.selectedCollectionGroupPath = groupPath || "";
       library_state.selectedCollectionPostPath = data.selected_path || "";
       library_state.collectionActionLevel = "second";
-      collectionDefaultGroupCategory = collection.path;
-      collectionDefaultGroupSelected = !groupPath;
       library_state.collectionDraftLayout = null;
       collectionFolderGridStablePosts = [];
       if (library_state.libraryIndexEnabled) {
@@ -653,6 +646,7 @@
     if (!firstList) return;
     if (!library_state.collections.some((collection) => collection.path === library_state.selectedCollectionPath)) {
       library_state.selectedCollectionPath = "";
+      library_state.selectedCollectionGroupPath = "";
       library_state.selectedCollectionPostPath = "";
     }
     const referenceCard = document.createElement("button");
@@ -737,33 +731,9 @@
     if (collection?.indexed_loaded && collection.indexed_has_more && !collection.indexed_loading && typeof loadIndexedCollectionPosts === "function") {
       loadIndexedCollectionPosts(collection.path, { append: true }).catch((error) => console.warn(error));
     }
-    const categoryPath = collection?.path || "";
-    if (collectionDefaultGroupCategory !== categoryPath) {
-      collectionDefaultGroupCategory = categoryPath;
-      collectionDefaultGroupSelected = Boolean(categoryPath);
-      library_state.selectedCollectionGroupPath = "";
-    }
     if (groupList) {
       groupList.replaceChildren();
       if (collection) {
-        const group = document.createElement("button");
-        group.type = "button";
-        group.className = `collection_1st_card${collectionDefaultGroupSelected && !library_state.selectedCollectionGroupPath ? " active" : ""}`;
-        group.innerHTML = '<span class="collection_folder_copy"><strong>Default</strong></span>';
-        group.addEventListener("click", (event) => {
-          collectionDefaultGroupSelected = true;
-          library_state.selectedCollectionGroupPath = "";
-          library_state.collectionActionLevel = "group";
-          library_state.selectedCollectionPostPath = "";
-          if (event.detail === 2) {
-            renderCollectionFolders();
-            openCollectionAggregate(collection, "default", collection.path, `${collection.name} / Default`);
-            return;
-          }
-          renderCollectionFolders();
-        });
-        bindCollectionGroupDrop(group, collection, "");
-        groupList.append(group);
         for (const item of collectionDirectPosts(collection).filter((post) => post.folder_role === "collection_group")) {
           const button = document.createElement("button");
           button.type = "button";
@@ -775,7 +745,6 @@
           copy.append(title);
           button.append(copy);
           button.addEventListener("click", (event) => {
-            collectionDefaultGroupSelected = false;
             library_state.selectedCollectionGroupPath = item.folder_path;
             library_state.selectedCollectionPostPath = "";
             library_state.collectionActionLevel = "group";
@@ -794,7 +763,7 @@
         }
       }
     }
-    renderCollectionPosts(collectionDefaultGroupSelected || library_state.selectedCollectionGroupPath ? collection : null);
+    renderCollectionPosts(collection);
   }
 
 

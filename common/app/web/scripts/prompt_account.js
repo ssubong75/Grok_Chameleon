@@ -10,108 +10,43 @@
     return name;
   }
 
-  async function promptFileNameForSave(parentHandle, title, currentName = "") {
-    const current = String(currentName || "");
-    const base = safeFileStem(title);
-    let name = `${base}.txt`;
-    if (name === current) return current;
-    let index = 1;
-    while (await getOptionalFile(parentHandle, name)) {
-      name = `${base}_${index}.txt`;
-      if (name === current) return current;
-      index += 1;
-    }
-    return name;
-  }
-
-  function promptMetadataFileName(fileName) {
-    const base = String(fileName || "").replace(/\.[^.]*$/, "");
-    return `${base}.prompt.json`;
-  }
-
   async function savePromptFromDialog() {
-    const titleInput = promptSave?.querySelector(".prompt_save_title");
     const promptInput = promptSave?.querySelector(".prompt_save_original");
-    const translationInput = promptSave?.querySelector(".prompt_save_translation");
     const promptText = normalizeNfcText(promptInput?.value || "").trim();
     if (!promptText) {
       promptInput?.focus();
       return;
     }
-    if (promptTranslationState.lastKey !== promptTranslationKey(promptText)) {
-      await translatePromptSave({ silent: true });
-    }
-    const translationText = normalizeNfcText(translationInput?.value || "").trim();
-    const translationMatches = promptTranslationState.lastKey === promptTranslationKey(promptText);
-    const translationMetadata = {
-      translation: translationText,
-      translation_source_text: translationMatches ? promptText : "",
-      source_language_code: promptTranslationState.sourceCode,
-      target_language_code: promptTranslationState.targetCode,
-      translated_at: promptTranslationState.translatedAt || "",
-      provider: "Google Translate Web",
-    };
-    if (library_state.apiReady) {
-      if (!library_state.rootPath) {
-        await chooseLibraryPath();
-        if (!library_state.rootPath) return;
-      }
-      const title = normalizeNfcText(titleInput?.value || "").trim() || promptTitleFromText(promptText);
-      const data = await qApi("/api/prompts/save", {
-        file_name: promptSave?.dataset.editFileName || "",
-        title,
+    const itemTarget = promptSaveItemTarget;
+    if (!itemTarget) return;
+    const saveButton = document.getElementById("prompt_save_confirm");
+    if (saveButton.disabled) return;
+    saveButton.disabled = true;
+    try {
+      const data = await qApi("/api/library/update-item-prompt", {
+        post_path: itemTarget.postPath,
+        item_id: itemTarget.itemId,
         text: promptText,
-        ...translationMetadata,
+        preserve_post_source: true,
       });
-      closePromptSave();
       applyLibrarySnapshot(data);
-      openScreen("prompt_main", "prompt_main_btn");
-      return;
+      if (promptSaveItemTarget === itemTarget) {
+        closePromptSave();
+        if (screen_state.current_screen === itemTarget.screen
+            && library_state.selectedPostPath === itemTarget.postPath
+            && library_state.selectedDetailItemId === itemTarget.itemId) {
+          const input = document.getElementById("composer_input");
+          if (input) {
+            input.value = promptText;
+            autoSizeComposerPromptInput(input);
+          }
+        }
+      }
+    } catch (error) {
+      showErrorPanel("Prompt update failed", error?.message || "Could not save the prompt.");
+    } finally {
+      saveButton.disabled = false;
     }
-    if (!library_state.rootHandle) {
-      await chooseLibraryPath();
-      if (!library_state.rootHandle) return;
-    }
-    const promptHandle = await library_state.rootHandle.getDirectoryHandle("prompt", { create: true });
-    const title = normalizeNfcText(titleInput?.value || "").trim() || promptTitleFromText(promptText);
-    const currentFileName = promptSave?.dataset.editFileName || "";
-    const fileName = currentFileName
-      ? await promptFileNameForSave(promptHandle, title, currentFileName)
-      : await uniqueFileName(promptHandle, title, "txt");
-    await writeTextFile(promptHandle, fileName, `${promptText}\n`);
-    await writeJsonFile(promptHandle, promptMetadataFileName(fileName), {
-      version: 1,
-      source_file: fileName,
-      title,
-      source_text: translationMetadata.translation_source_text,
-      translation: translationMetadata.translation,
-      source_language_code: translationMetadata.source_language_code,
-      target_language_code: translationMetadata.target_language_code,
-      translated_at: translationMetadata.translated_at,
-      provider: translationMetadata.provider,
-    });
-    if (currentFileName && currentFileName !== fileName) {
-      await promptHandle.removeEntry(currentFileName).catch(() => {});
-      await promptHandle.removeEntry(promptMetadataFileName(currentFileName)).catch(() => {});
-    }
-    closePromptSave();
-    await scanLibrary();
-    openScreen("prompt_main", "prompt_main_btn");
-  }
-
-  async function deletePrompt(fileName) {
-    if (library_state.apiReady) {
-      if (!fileName) return;
-      const data = await qApi("/api/prompts/delete", { file_name: fileName });
-      applyLibrarySnapshot(data);
-      return;
-    }
-    if (!library_state.rootHandle || !fileName) return;
-    const promptHandle = await getOptionalDirectory(library_state.rootHandle, "prompt");
-    if (!promptHandle) return;
-    await promptHandle.removeEntry(fileName);
-    await promptHandle.removeEntry(promptMetadataFileName(fileName)).catch(() => {});
-    await scanLibrary();
   }
 
   function confirmAction({ title = "Confirm", message = "", confirmLabel = "OK", cancelLabel = "Cancel", messageCentered = false } = {}) {

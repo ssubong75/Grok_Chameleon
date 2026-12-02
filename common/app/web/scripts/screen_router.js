@@ -26,6 +26,10 @@ function showAccountScreen(show, options = {}) {
 }
 
 function openScreen(screenId, activeButtonId = "", options = {}) {
+  if (screenId === "prompt_main") {
+    screenId = "i_main";
+    activeButtonId = "i_imagine_nav_btn";
+  }
   const previousScreenId = screen_state.current_screen;
   const openingDetail = screenId === "i_detail" || screenId === "b_detail";
   if (typeof focusLibraryView === "function") focusLibraryView({ keepMedia: openingDetail });

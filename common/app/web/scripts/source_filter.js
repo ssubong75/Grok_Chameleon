@@ -3,7 +3,7 @@ function postMatchesSearchQuery(post, query) {
   if (!query) return true;
   const itemText = (post.items || []).flatMap((item) => [
     item.title,
-    item.prompt,
+    ...detailPromptValues(item),
     item.file,
     item.url,
     item.model,
@@ -12,16 +12,15 @@ function postMatchesSearchQuery(post, query) {
   ]);
   const haystack = [
     post.title,
-    post.prompt,
-    post.original_prompt,
+    ...detailPromptValues(post),
     post.model,
     post.area,
     post.source,
     post.created_at,
     post.folder_path,
     ...itemText,
-  ].filter(Boolean).join("\n").toLowerCase();
-  return haystack.includes(query);
+  ].filter(Boolean).join("\n").normalize("NFC").toLowerCase();
+  return haystack.includes(query.normalize("NFC"));
 }
 
 function filterPostsBySearch(posts) {

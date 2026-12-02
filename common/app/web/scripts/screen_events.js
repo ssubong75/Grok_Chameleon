@@ -147,7 +147,6 @@ renderSourceCards("build");
 renderBuildT2iViewCards();
 renderSourceCards("imagine");
 renderImagineDiscoverCards();
-renderPromptCards();
 renderAccounts();
 
 window.addEventListener("popstate", (event) => {
