@@ -577,8 +577,8 @@ jobs:
             if (-not $collectionActionsText.Contains($marker)) { throw "Collection move guard marker missing: $marker" }
           }
           $promptEventsText = Get-Content -Raw -LiteralPath $targetPromptEvents
-          $promptWritePattern = '(?s)document\.querySelector\("\.prompt_write_btn"\)\?\.addEventListener\("click", \(\) => \{\s*openPromptSave\(\);\s*\}\);'
-          if ($promptEventsText -notmatch $promptWritePattern) { throw "Prompt Write does not open the shared prompt save dialog." }
+          if (-not $promptEventsText.Contains('savePromptFromDialog();')) { throw "Post prompt dialog save handler missing." }
+          if (-not $composerEventsText.Contains('openPromptSave(null, {')) { throw "Composer does not open the post prompt dialog." }
           if (-not (Get-Content -Raw -LiteralPath $targetUiFeedback).Contains('".workspace.i_detail_open .i_detail_media, .workspace.b_detail_open .b_detail_media"')) { throw "Lucky media center marker missing." }
           if (-not (Get-Content -Raw -LiteralPath $targetAccountStyle).Contains(".lucky_notice.in_detail_media")) { throw "Lucky media position marker missing." }
           if (-not (Get-Content -Raw -LiteralPath $targetDetailMedia).Contains("function scheduleLocalCardVideoPoster(")) { throw "Build video poster scheduling marker missing." }
@@ -1033,15 +1033,8 @@ jobs:
           grep -F 'if (moveToCollectionRequestPending) return;' "$collection_actions_js"
           grep -F 'moveToCollectionRequestPending = true;' "$collection_actions_js"
           grep -F 'moveToCollectionRequestPending = false;' "$collection_actions_js"
-          python3 - "$prompt_events_js" <<'PY'
-          import pathlib
-          import re
-          import sys
-          text = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
-          pattern = r'document\.querySelector\("\.prompt_write_btn"\)\?\.addEventListener\("click", \(\) => \{\s*openPromptSave\(\);\s*\}\);'
-          if not re.search(pattern, text, re.S):
-              raise SystemExit("Prompt Write does not open the shared prompt save dialog.")
-          PY
+          grep -F 'savePromptFromDialog();' "$prompt_events_js"
+          grep -F 'openPromptSave(null, {' "$composer_events_js"
           grep -F '".workspace.i_detail_open .i_detail_media, .workspace.b_detail_open .b_detail_media"' "$ui_feedback_js"
           grep -F '.lucky_notice.in_detail_media' "$account_css"
           grep -F 'function scheduleLocalCardVideoPoster(' "$detail_media_js"
