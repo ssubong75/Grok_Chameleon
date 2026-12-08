@@ -326,7 +326,7 @@ document.getElementById("composer_save")?.addEventListener("click", () => {
   });
 });
 
-async function modifyBuildCardPrompt() {
+async function modifySavedCardPrompt() {
   const button = document.getElementById("composer_mod");
   if (button?.disabled || screen_state.current_screen !== "b_detail") return;
   const input = document.getElementById("composer_input");
@@ -337,16 +337,21 @@ async function modifyBuildCardPrompt() {
   }
   const post = selectedLibraryPost();
   const item = post?.items?.find((candidate) => mediaItemKey(candidate) === library_state.selectedDetailItemId);
-  if (!library_state.apiReady || !post?.folder_path || !item || post.source === "imagine" || post.folder_path.startsWith("__")) {
-    showErrorPanel("Prompt update unavailable", "Select a saved Build image or video first.");
+  const postPath = post?.folder_path || "";
+  const isReferenceCard = postPath.startsWith("reference/");
+  if (!library_state.apiReady || !postPath || postPath.startsWith("__")
+      || isTransientImagineRemotePost(post) || (!isReferenceCard && post.source === "imagine")
+      || !item || !["image", "video"].includes(item.type)) {
+    showErrorPanel("Prompt update unavailable", "Select an image or video in a saved Build or Reference card first.");
     return;
   }
   if (button) button.disabled = true;
   try {
     const data = await qApi("/api/library/update-item-prompt", {
-      post_path: post.folder_path,
+      post_path: postPath,
       item_id: mediaItemKey(item),
       text,
+      preserve_post_source: isReferenceCard,
     });
     applyLibrarySnapshot(data);
   } catch (error) {
@@ -356,7 +361,7 @@ async function modifyBuildCardPrompt() {
   }
 }
 
-document.getElementById("composer_mod")?.addEventListener("click", modifyBuildCardPrompt);
+document.getElementById("composer_mod")?.addEventListener("click", modifySavedCardPrompt);
 
 const closeComposerSelects = (except = null) => {
   for (const select of document.querySelectorAll(".custom_select.open")) {
