@@ -30,12 +30,14 @@ class SyncIndexTest(unittest.TestCase):
             for root in (left, right):
                 root.mkdir()
                 (root / "library.json").write_text('{"version":1}', encoding="utf-8")
-                for area in ("created", "upload", "reference", "collection/한글"):
+                for area in ("created", "upload", "reference", "collection/한글/group/item"):
                     folder = root / area / "card"
                     folder.mkdir(parents=True)
                     (folder / "sample.jpg").write_bytes(b"test-media")
                     (folder / "post.json").write_text(
                         json.dumps({"title": "initial", "source": "build"}), encoding="utf-8")
+                for level in ("한글", "한글/group", "한글/group/item"):
+                    (root / "collection" / level / "loose.jpg").write_bytes(b"unregistered")
 
             def prepare(platform):
                 result = subprocess.run(
@@ -61,6 +63,10 @@ class SyncIndexTest(unittest.TestCase):
                 self.assertTrue(library_index.ready(root))
                 posts = library_index.all_posts(root)
                 self.assertEqual(len(posts), 3)
+                collection_posts = [p for p in posts if p["area"] == "collection"]
+                self.assertEqual(len(collection_posts), 1)
+                self.assertTrue(collection_posts[0]["folder_path"].endswith("/group/item/card"))
+                self.assertEqual([item["file"] for item in collection_posts[0]["items"]], ["sample.jpg"])
                 self.assertFalse(any(p["folder_path"].startswith("created/") for p in posts))
                 self.assertEqual(next(p for p in posts if p["area"] == "reference")["title"], "updated")
                 self.assertTrue(all(str(root) not in p["items"][0]["object_url"] for p in posts))
