@@ -699,6 +699,9 @@
         library_state.selectedCollectionPostPath = "";
         library_state.collectionActionLevel = "first";
         library_state.collectionSort = nextPath ? collectionSortModeFor(nextPath) : "";
+        if (nextPath && collection.indexed_loaded && library_state.libraryIndexEnabled) {
+          loadIndexedCollectionPosts(nextPath, { force: true }).catch((error) => console.warn(error));
+        }
         library_state.collectionDraftLayout = null;
         library_state.collectionView = "2nd_folders";
         replaceCurrentBrowserHistoryState();
@@ -766,8 +769,8 @@
               openCollectionAggregate(collection, "group", item.folder_path, `${collection.name} / ${title.textContent}`);
               return;
             }
-            if (library_state.libraryIndexEnabled && !item._indexed_children_loaded && typeof loadIndexedCollectionPostContents === "function") {
-              loadIndexedCollectionPostContents(item.folder_path).then(() => renderCollectionFolders()).catch((error) => console.warn(error));
+            if (library_state.libraryIndexEnabled && typeof loadIndexedCollectionPostContents === "function") {
+              loadIndexedCollectionPostContents(item.folder_path, { force: true }).then(() => renderCollectionFolders()).catch((error) => console.warn(error));
             }
             renderCollectionFolders();
           });

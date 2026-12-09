@@ -21177,7 +21177,15 @@ def thumbnail_file_names(folder: Path, meta: dict | None = None) -> set[str]:
     return names
 
 
+def collection_structure_path(path: str) -> bool:
+    parts = Path(path.replace("\\", "/")).parts
+    return bool(parts and parts[0] == "collection" and len(parts) <= 4)
+
+
 def media_items_in_folder(root: Path, folder: Path, rel_folder: str, meta: dict | None = None) -> list[dict]:
+    # Category, Group and Item directories only expose explicitly registered media.
+    if collection_structure_path(rel_folder):
+        return []
     items = []
     used_item_ids: set[str] = set()
     thumb_names = thumbnail_file_names(folder, meta)
@@ -21255,6 +21263,8 @@ def media_items_from_meta(root: Path, folder: Path, rel_folder: str, meta) -> li
             media_type = "image"
         object_url = url
         source_path = folder / file_name if file_name else None
+        if source_path and rel_folder.startswith("collection/") and not source_path.is_file():
+            continue
         if source_path and source_path.exists():
             object_url = media_url(f"{rel_folder}/{file_name}".strip("/"), source_path)
         item_data = {
@@ -21496,14 +21506,21 @@ def register_discovered_media(folder: Path, context: dict, media_items: list[dic
         return updated
 
 
-def post_from_folder(root: Path, folder: Path, context: dict) -> dict | None:
+def post_from_folder(root: Path, folder: Path, context: dict, *, restoring: bool = False) -> dict | None:
     rel_folder = context["path"]
     meta = read_json(folder / "post.json", None)
     media_items = media_items_in_folder(root, folder, rel_folder, meta or {})
-    meta = register_discovered_media(folder, context, media_items, meta)
+    if restoring:
+        if not isinstance(meta, dict) or not meta:
+            return None
+    else:
+        meta = register_discovered_media(folder, context, media_items, meta)
     meta_items = media_items_from_meta(root, folder, rel_folder, meta or {})
     remote_item = remote_item_from_meta(meta) if meta else None
     items = merge_media_items(media_items, meta_items) if media_items else (meta_items or ([remote_item] if remote_item else []))
+    if (not items and rel_folder.startswith("collection/") and not collection_structure_path(rel_folder)
+            and (meta or {}).get("items") and not (meta or {}).get("folder_role") and (meta or {}).get("mode") != "folder"):
+        return None
     if not meta and not items:
         return None
     representative = representative_item(items, meta)
@@ -27423,6 +27440,8 @@ def assert_deletable_library_path(root: Path, rel_path: str) -> Path:
     if len(parts) == 1:
         raise RuntimeError("Library root folders cannot be deleted here.")
     target = safe_join(root, rel_path)
+    if collection_structure_path(target.relative_to(root.resolve()).as_posix()):
+        raise RuntimeError("Use the Collection folder delete action to remove this folder.")
     if not target.exists():
         raise RuntimeError("Selected item was not found.")
     return target
@@ -29845,6 +29864,61 @@ def remove_upload_from_composer_list(payload: dict) -> dict:
     return current_library_snapshot(root)
 
 
+def restore_missing_collection_children(root: Path, parent: str) -> None:
+    parts = Path(parent).parts
+    if len(parts) < 2 or parts[0] != "collection" or ".." in parts:
+        return
+    folder = root / parent
+    if not folder.resolve().is_relative_to((root / "collection").resolve()):
+        return
+    known = library_index.indexed_child_keys(root, parent)
+    restored = []
+
+    def collect(entry: Path, depth: int) -> None:
+        if depth > 5 or entry.is_symlink() or not entry.is_dir() or entry.name.startswith("."):
+            return
+        path = entry.relative_to(root).as_posix()
+        if depth == 0 and normalize_unicode_text(path) in known:
+            return
+        metadata = entry / "post.json"
+        if metadata.is_symlink() or not metadata.is_file():
+            return
+        post = post_from_folder(root, entry, indexed_post_context(path), restoring=True)
+        if post:
+            restored.append(post)
+            for child in sorted_entries(entry):
+                collect(child, depth + 1)
+
+    for entry in sorted_entries(folder):
+        try:
+            collect(entry, 0)
+        except OSError:
+            # Finder may still be moving the restored folder onto the volume.
+            continue
+    if restored:
+        library_index.restore_collection_posts(root, "/".join(parts[:2]), restored, active_build_job_source_paths())
+
+
+def visible_collection_media(root: Path, post: dict) -> dict | None:
+    # A Finder move can invalidate a cached representative between scans.
+    path = post.get("folder_path") or ""
+    if not path.startswith("collection/") or not post.get("items"):
+        return post
+    folder = root / path
+    if all(not item.get("file") or (folder / item["file"]).is_file() for item in post["items"]):
+        return post
+    full = library_index.get_post(root, path) if post.get("_indexed_summary") else post
+    if not full:
+        return None
+    items = [item for item in full["items"] if not item.get("file") or (folder / item["file"]).is_file()]
+    if not items and not collection_structure_path(path) and not full.get("folder_role") and full.get("mode") != "folder":
+        return None
+    rep = representative_item(items, full)
+    filtered = {**full, "items": items, "representative_item": rep,
+                "representative": (rep or {}).get("file") or (rep or {}).get("url") or ""}
+    return library_index._post_list_summary(filtered) if post.get("_indexed_summary") else filtered
+
+
 def query_library_posts(payload: dict) -> dict:
     root = library_root()
     if not root:
@@ -29858,6 +29932,8 @@ def query_library_posts(payload: dict) -> dict:
         }
     if not library_index.ready(root):
         ensure_library_index(root)
+    if payload.get("scope") == "collection" and not payload.get("recursive", True) and not payload.get("offset"):
+        restore_missing_collection_children(root, str(payload.get("parent_path") or ""))
     result = library_index.query_posts(
         root,
         scope=str((payload or {}).get("scope") or "all"),
@@ -29871,6 +29947,7 @@ def query_library_posts(payload: dict) -> dict:
         offset=safe_int((payload or {}).get("offset"), 0),
         limit=safe_int((payload or {}).get("limit"), 60),
     )
+    result["posts"] = [visible for post in result["posts"] if (visible := visible_collection_media(root, post))]
     return normalize_json_unicode({
         "ok": True,
         **result,
@@ -29893,6 +29970,8 @@ def get_library_post(payload: dict) -> dict:
         with build_post_save_lock(folder):
             refresh_library_index_paths(root, [path])
     post = library_index.get_post(root, path)
+    if post:
+        post = visible_collection_media(root, post)
     if not post:
         raise RuntimeError("Library post was not found.")
     return normalize_json_unicode({"ok": True, "post": post})

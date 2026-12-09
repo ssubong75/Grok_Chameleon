@@ -757,6 +757,33 @@ def replace_posts(
             _insert_posts(connection, posts, active_source_paths)
 
 
+def indexed_child_keys(root: Path, parent: str) -> set[str]:
+    with _connection(root) as connection:
+        return {row[0] for row in connection.execute(
+            "SELECT path_key FROM library_posts WHERE parent_path_key = ?", (_path_key(parent),)
+        )}
+
+
+def restore_collection_posts(root: Path, category: str, posts: list[dict], active_source_paths: frozenset[str]) -> None:
+    key = _path_key(category)
+    with _lock_for(root), _connection(root, write=True) as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        missing = []
+        for post in posts:
+            path = post["folder_path"]
+            if not (root / path / "post.json").is_file():
+                continue
+            if not connection.execute("SELECT 1 FROM library_posts WHERE path_key = ?", (_path_key(path),)).fetchone():
+                missing.append(post)
+        if missing:
+            _insert_posts(connection, missing, active_source_paths)
+            connection.execute(
+                """UPDATE library_collections SET post_count = (
+                       SELECT COUNT(*) FROM library_posts WHERE path_key = ? OR instr(path_key, ?) = 1
+                   ) WHERE path_key = ?""", (key, key + "/", key)
+            )
+
+
 def delete_paths(root: Path, paths: list[str], *, recursive: bool = False) -> None:
     normalized = [
         _path_key(path)
