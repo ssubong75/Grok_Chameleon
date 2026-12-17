@@ -280,7 +280,7 @@ function sanitizeClips(clips, duration, kind) {
       gain: Math.min(4, Math.max(0, finite(clip.gain, 1))),
       source: String(clip.source || "original"),
     };
-  }).filter((clip) => clip.duration >= 0.04);
+  }).filter((clip) => clip.duration > 1 / 48000);
 }
 
 function audioSourcePath(clip) {
@@ -354,7 +354,7 @@ async function saveAudioEdit(payload, deps) {
   const info = await probeMedia(ffprobe, input);
   const clipEnd = (payload.videoClips || [])
     .reduce((max, clip) => Math.max(max, finite(clip.start) + finite(clip.duration)), 0);
-  let duration = clipEnd > 0.04 ? clipEnd : info.duration;
+  let duration = clipEnd > 0 ? clipEnd : info.duration;
   if (!(duration > 0)) throw new Error("영상 길이를 알 수 없습니다.");
   const videoClips = sanitizeClips(payload.videoClips, duration, "video");
   if (!videoClips.length) throw new Error("저장할 영상 클립이 없습니다.");
@@ -451,10 +451,9 @@ async function saveAudioEdit(payload, deps) {
   const height = evenSize(info.height || 720);
   const identity = videoClips.length === 1
     && (!videoClips[0].source || videoClips[0].source === "original")
-    && videoClips[0].start < 0.02
-    && videoClips[0].inPoint < 0.02
-    && Math.abs(videoClips[0].duration - info.duration) < 0.05
-    && Math.abs(duration - info.duration) < 0.05;
+    && videoClips[0].startFrame === 0
+    && videoClips[0].sourceStartFrame === 0
+    && videoClips[0].sourceEndFrame === (info.frameCount || Math.round(info.duration * fps));
   const filters = [];
   const args = ["-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-i", input];
   for (const filePath of extraPaths) args.push("-i", filePath);
@@ -607,7 +606,7 @@ async function localAudioPeaks(filePath, deps) {
   const extension = path.extname(resolved).toLowerCase();
   if (!info.hasAudio && !VIDEO_EXTENSIONS.has(extension)) throw new Error("이 파일에는 오디오가 없습니다.");
   const peaks = info.hasAudio ? await collectPeaks(deps.ffmpeg, resolved) : [];
-  return { path: resolved, duration: info.duration, fps: info.fps, peaks, hasAudio: Boolean(info.hasAudio) };
+  return { path: resolved, duration: info.duration, fps: info.fps, frameCount: info.frameCount, peaks, hasAudio: Boolean(info.hasAudio) };
 }
 
 module.exports = {

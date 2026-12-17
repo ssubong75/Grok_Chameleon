@@ -171,6 +171,8 @@ async function openDetailAudioEditor(prefix) {
   };
   detailAudioEditor = editor;
   editor.joinEvents = new AbortController();
+  // The player handles arrow keys on document capture. Give a selected edge priority.
+  window.addEventListener("keydown", handleDetailTrimKey, {capture:true, signal:editor.joinEvents.signal});
   for (const element of [video, picture, sparePicture]) {
     for (const event of ["loadedmetadata", "loadeddata", "seeked", "error"]) {
       element.addEventListener(event, () => {
@@ -229,6 +231,8 @@ async function openDetailAudioEditor(prefix) {
     editor.mediaDuration = editor.duration;
     editor.info = info;
     editor.video.dataset.frameRate = String(info.fps || "");
+    editor.videoClips[0].frameCount = info.frameCount;
+    editor.videoClips[0].fps = info.fps;
     const originalClip = info.hasAudio ? makeDetailAudioClip("original", 0, editor.duration, info.peaks, editor.duration) : null;
     editor.audioClips = originalClip ? [originalClip] : [];
     if (originalClip) {
@@ -300,6 +304,7 @@ function bindDetailAudioEditor(editor) {
     event.stopPropagation();
     editor.selectRange = !editor.selectRange;
     editor.selection = null;
+    editor.trimFocus = null;
     editor.selectedClipIds = [];
     event.currentTarget.setAttribute("aria-pressed", String(editor.selectRange));
     drawDetailAudioEditor();
@@ -328,6 +333,7 @@ function bindDetailAudioEditor(editor) {
       editor.target = button.dataset.target;
       if (editor.target !== "audio" && !editor.videoClips.some(clip => detailAudioTrackId(clip) === (editor.activeAudioTrack || 1))) editor.activeAudioTrack = 1;
       editor.selection = null;
+      editor.trimFocus = null;
       editor.selectedClipIds = [];
       drawDetailAudioEditor();
     });
@@ -369,6 +375,7 @@ function bindDetailAudioEditor(editor) {
     const track = detailAudioTrackAt(event);
     if (track !== (editor.activeAudioTrack || 1)) {
       editor.selection = null;
+      editor.trimFocus = null;
       editor.selectedClipIds = [];
     }
     editor.activeAudioTrack = track;
@@ -380,6 +387,9 @@ function bindDetailAudioEditor(editor) {
     const rangeInside = editor.selectRange && detailAudioTimeInsideSelection(time);
     const rangeHandle = Boolean(handle?.selection);
     const trimIds = handle && !rangeHandle ? detailAudioTrimIds(handle.clip) : [];
+    const trimVideo = editor.videoClips.find(item => trimIds.includes(item.id));
+    editor.trimFocus = trimVideo ? {id: trimVideo.id, edge: handle.edge} : null;
+    if (trimVideo && editor.running) stopDetailTimeline(editor);
     const clip = trimIds.length ? null : detailAudioClipAtTime(time);
     const moveIds = clip ? detailAudioTrimIds(clip) : [];
     const selecting = editor.selectRange && !rangeInside && !handle;
@@ -394,6 +404,7 @@ function bindDetailAudioEditor(editor) {
       inside: Boolean(rangeInside || rangeHandle),
       mode: selecting ? "select" : rangeHandle ? "range-trim" : trimIds.length ? "trim" : "pending",
       trimEdge: handle?.edge || "",
+      trimOrigin: trimVideo ? trimVideo.start + (handle.edge === "end" ? trimVideo.duration : 0) : null,
       trimIds,
       trimBases: trimIds.length ? detailAudioTrimBases(handle.clip) : null,
       moveIds,
@@ -401,7 +412,8 @@ function bindDetailAudioEditor(editor) {
       video: cloneDetailClips(editor.videoClips),
       historyBefore: captureDetailAudioHistory(editor),
     };
-    if (!selecting && !rangeHandle && !trimIds.length && !moveIds.length) seekDetailAudioTime(time);
+    if (trimVideo) previewDetailTrim(editor, trimVideo, handle.edge);
+    else if (!selecting && !rangeHandle && !trimIds.length && !moveIds.length) seekDetailAudioTime(time);
   });
   panel.querySelector(".audio_edit_shield").addEventListener("click", (event) => {
     event.stopPropagation();
@@ -463,6 +475,7 @@ function addDetailAudioTrack(editor) {
   editor.activeAudioTrack = trackId;
   editor.target = "audio";
   editor.selection = null;
+  editor.trimFocus = null;
   editor.selectedClipIds = [];
   recordDetailAudioHistory(editor, before);
   drawDetailAudioEditor();
@@ -480,6 +493,7 @@ function captureDetailAudioHistory(editor) {
     target: editor.target,
     selectRange: editor.selectRange,
     selectedClipIds: [...editor.selectedClipIds],
+    trimFocus: editor.trimFocus && {...editor.trimFocus},
   };
 }
 
@@ -519,6 +533,7 @@ function restoreDetailAudioHistory(redo = false) {
   editor.target = state.target;
   editor.selectRange = state.selectRange;
   editor.selectedClipIds = [...(state.selectedClipIds || [])];
+  editor.trimFocus = state.trimFocus;
   editor.panel.querySelector(".audio_edit_range").setAttribute("aria-pressed", String(editor.selectRange));
   editor.time = Math.min(editor.time || 0, editor.duration);
   refreshDetailTimeline(editor);
@@ -627,7 +642,14 @@ function moveDetailAudioGesture(event) {
     gesture.mode = "trim";
   }
   if (gesture.mode === "trim") {
-    applyDetailAudioTrim(gesture, detailAudioTimeAt(event));
+    const time = detailAudioTimeAt(event);
+    if (gesture.trimOrigin != null) {
+      if (!gesture.dragged && Math.abs(event.clientX - gesture.x) < 2) return;
+      gesture.dragged = true;
+      const rect = editor.canvas.getBoundingClientRect();
+      const scale = detailAudioViewport(editor, rect.width).pixelsPerSecond;
+      applyDetailAudioTrim(gesture, gesture.trimOrigin + (event.clientX - gesture.x) / scale);
+    } else applyDetailAudioTrim(gesture, time);
     return;
   }
   const dx = event.clientX - gesture.x;
@@ -862,6 +884,7 @@ function handleDetailAudioKey(event) {
     deleteDetailAudioSelection();
   } else if (event.key === "Escape") {
     editor.selection = null;
+    editor.trimFocus = null;
     editor.selectedClipIds = [];
     drawDetailAudioEditor();
   }
@@ -943,6 +966,7 @@ function deleteDetailAudioSelection() {
     if (editor.target !== "audio") editor.videoClips = editor.videoClips.filter(clip => !selected.has(clip.id));
   }
   editor.selection = null;
+  editor.trimFocus = null;
   editor.selectedClipIds = [];
   refreshDetailTimeline(editor);
   recordDetailAudioHistory(editor, historyBefore);
@@ -1058,6 +1082,7 @@ async function addDetailAudioPaths(paths, time, options = {}) {
       path: file.path || info.path || filePath,
       duration: Number(info.duration) || 0,
       fps: Number(info.fps) || 0,
+      frameCount: info.frameCount,
       peaks: info.peaks || [],
       hasAudio: Boolean(blobUrl),
       trackId,
@@ -1128,6 +1153,7 @@ function placeDetailAttachment(editor, file, blobUrl, time, mediaUrl) {
     clip.trackId = trackId;
     clip.mediaUrl = mediaUrl || "";
     clip.fps = Number(file.fps) || 0;
+    clip.frameCount = file.frameCount;
     clip.vIndex = vIndex;
     editor.videoClips.push(clip);
   }
@@ -1308,7 +1334,9 @@ function prewarmDetailPicture(editor, clip, element) {
 function presentDetailTimeline(editor, playing) {
   const time = Math.max(0, Math.min(editor.time || 0, Math.max(detailPlayEnd(editor) - 0.000001, 0)));
   editor.time = time;
-  const clip = detailVideoClipAt(editor, time);
+  const focused = !playing && focusedDetailTrim(editor);
+  const clip = focused && time >= focused.start && time < focused.start + focused.duration
+    ? focused : detailVideoClipAt(editor, time);
   const external = Boolean(clip && clip.source && clip.source !== "original");
   const pictures = [editor.picture, editor.sparePicture];
   const previous = editor.shownPicture;
@@ -1520,10 +1548,88 @@ function detailAudioTrimBases(clip) {
   return bases;
 }
 
+function focusedDetailTrim(editor) {
+  const focus = editor.trimFocus;
+  if (!focus || editor.target === "audio" || !editor.selectedClipIds.includes(focus.id)) return null;
+  return editor.videoClips.find(c => c.id === focus.id && detailAudioTrackId(c) === (editor.activeAudioTrack || 1));
+}
+
+function detailTrimFps(editor, clip) {
+  return Number(clip.fps) || Number(editor.info?.fps) || 24;
+}
+
+function previewDetailTrim(editor, clip, edge) {
+  // Seek inside the retained frame, never into the adjacent clip.
+  const half = Math.min(clip.duration / 2, 0.5 / detailTrimFps(editor, clip));
+  const boundary = clip.start + (edge === "end" ? clip.duration : 0);
+  const view = detailAudioViewport(editor, editor.canvas.getBoundingClientRect().width);
+  if (boundary < view.start || boundary > view.start + view.span) {
+    editor.timelineStart = Math.max(0, boundary - view.span / 2);
+  }
+  seekDetailAudioTime(boundary + (edge === "end" ? -half : half));
+}
+
+function handleDetailTrimKey(event) {
+  const editor = detailAudioEditor;
+  if (!editor || editor.gesture || editor.saving || event.defaultPrevented || event.isComposing ||
+      event.ctrlKey || event.metaKey || event.altKey || !["ArrowLeft", "ArrowRight"].includes(event.key) ||
+      event.target?.closest?.("input, textarea, select, [contenteditable=true], dialog") || editor.panel.querySelector("dialog[open]")) return;
+  const clip = focusedDetailTrim(editor);
+  if (!clip) return;
+  event.preventDefault();
+  event.stopImmediatePropagation();
+  if (editor.running) stopDetailTimeline(editor);
+  const before = captureDetailAudioHistory(editor);
+  const steps = (event.key === "ArrowLeft" ? -1 : 1) * (event.shiftKey ? 5 : 1);
+  applyDetailAudioTrim({
+    trimIds: detailAudioTrimIds(clip), trimBases: detailAudioTrimBases(clip),
+    trimEdge: editor.trimFocus.edge, steps,
+  }, null);
+  recordDetailAudioHistory(editor, before);
+  drawDetailAudioEditor();
+}
+
 function applyDetailAudioTrim(gesture, time) {
   const editor = detailAudioEditor;
   const ids = new Set(gesture.trimIds);
-  [...editor.audioClips, ...editor.videoClips].forEach((clip) => {
+  const video = editor.videoClips.find(c => ids.has(c.id) && gesture.trimBases.has(c.id));
+  if (video) {
+    const fps = detailTrimFps(editor, video);
+    const base = gesture.trimBases.get(video.id);
+    const front = gesture.trimEdge === "start";
+    const source = base.inPoint + (front ? 0 : base.duration);
+    const offset = base.start - base.inPoint;
+    const media = video.mediaDuration || base.inPoint + base.duration;
+    const total = video.frameCount || Math.round(media * fps);
+    const toFrame = t => Math.min(total, Math.ceil(t * fps - 1e-7));
+    const frame = gesture.steps != null
+      ? toFrame(source) + gesture.steps
+      : Math.round((snapDetailAudioTime(time, ids) - offset) * fps);
+    const min = front ? Math.max(0, Math.ceil(-offset * fps - 1e-7)) : toFrame(base.inPoint) + 1;
+    const max = front ? toFrame(base.inPoint + base.duration) - 1 : total;
+    if (min > max) return;
+    const next = Math.max(min, Math.min(max, frame));
+    const boundary = next === total ? media : next / fps;
+    const delta = next === toFrame(source) ? 0 : boundary - source;
+    for (const item of [...editor.videoClips, ...editor.audioClips]) {
+      const original = gesture.trimBases.get(item.id);
+      if (!ids.has(item.id) || !original) continue;
+      // A paired audio track may already have been trimmed independently.
+      const limit = item.mediaDuration || original.inPoint + original.duration;
+      const minimum = Math.min(original.duration, 1 / fps);
+      if (front) {
+        const shift = item === video ? delta : Math.max(-original.start, -original.inPoint, Math.min(delta, original.duration - minimum));
+        item.start = Math.max(0, original.start + shift);
+        item.inPoint = Math.max(0, original.inPoint + shift);
+        item.duration = original.duration - shift;
+      } else {
+        item.duration = item === video ? original.duration + delta
+          : Math.max(minimum, Math.min(limit - original.inPoint, original.duration + delta));
+      }
+    }
+    if (gesture.steps != null) editor.duration = Math.max(editor.duration, detailClipEnd(editor));
+    previewDetailTrim(editor, video, gesture.trimEdge);
+  } else editor.audioClips.forEach((clip) => {
     if (!ids.has(clip.id)) return;
     const base = gesture.trimBases.get(clip.id);
     if (!base) return;
@@ -1748,6 +1854,15 @@ function drawDetailAudioTrack(context, editor, rect, trackId) {
   context.fillStyle = "#fff";
   context.fillRect(playhead, 0, 1.5, rect.height);
   drawDetailVLabels(context, view, rect, viewport);
+  const focused = focusedDetailTrim(editor);
+  if (focused && detailAudioTrackId(focused) === trackId) {
+    const guide = {left:viewport.toX(focused.start), span:focused.duration * viewport.pixelsPerSecond};
+    const right = editor.trimFocus.edge === "end";
+    const handle = detailAudioHandleRects(guide, rect.height)[right ? 1 : 0];
+    context.fillStyle = "#ffda44";
+    context.fillRect(guide.left + (right ? guide.span - 2 : 0), 0, 2, rect.height);
+    context.fillRect(handle.x, handle.y, handle.w, handle.h);
+  }
 }
 
 function syncDetailAudioPreview() {
@@ -1840,10 +1955,10 @@ function audioTrackUntouched(editor) {
   const media = editor.mediaDuration || editor.duration;
   return editor.audioClips.length === 1
     && clip.source === "original"
-    && clip.start < 0.02
-    && clip.inPoint < 0.02
+    && clip.start < 1e-7
+    && clip.inPoint < 1e-7
     && Math.abs(clip.gain - 1) < 0.02
-    && Math.abs(clip.duration - media) < 0.05;
+    && Math.abs(clip.duration - media) < 1e-7;
 }
 
 function videoTrackUntouched(editor) {
@@ -1851,9 +1966,9 @@ function videoTrackUntouched(editor) {
   const media = editor.mediaDuration || editor.duration;
   return editor.videoClips.length === 1
     && (!clip.source || clip.source === "original")
-    && clip.start < 0.02
-    && clip.inPoint < 0.02
-    && Math.abs(clip.duration - media) < 0.05;
+    && clip.start < 1e-7
+    && clip.inPoint < 1e-7
+    && Math.abs(clip.duration - media) < 1e-7;
 }
 
 function chooseVideoEditSaveFolder() {
