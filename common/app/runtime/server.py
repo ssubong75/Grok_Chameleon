@@ -28781,6 +28781,51 @@ def remove_merged_source_directory(source_dir: Path, post: dict, extra_names: se
         return False
 
 
+def cleanup_merged_upload_artifacts(root: Path, source_dir: Path, rel_path: str) -> None:
+    upload_root = (root / "upload").resolve()
+    try:
+        resolved_src = source_dir.resolve()
+    except OSError:
+        resolved_src = source_dir
+    norm_rel = str(rel_path or "").strip("/")
+    is_upload = path_inside(upload_root, resolved_src) or norm_rel.startswith("upload/")
+    if not is_upload:
+        return
+    if source_dir.exists():
+        shutil.rmtree(source_dir, ignore_errors=True)
+    parent = source_dir.parent
+    while parent != upload_root and path_inside(upload_root, parent):
+        if not parent.is_dir():
+            break
+        try:
+            remaining = [entry for entry in parent.iterdir() if not is_apple_metadata_file_name(entry.name)]
+            if remaining:
+                break
+            for entry in list(parent.iterdir()):
+                try:
+                    entry.unlink()
+                except OSError:
+                    pass
+            parent.rmdir()
+        except OSError:
+            break
+        parent = parent.parent
+    try:
+        records = composer_card_records(root)
+        if isinstance(records, dict) and records:
+            changed = False
+            for key, rec in list(records.items()):
+                if not isinstance(rec, dict):
+                    continue
+                if str(rec.get("folder_path") or "").strip("/") == norm_rel or key.startswith(f"{norm_rel}::"):
+                    records.pop(key, None)
+                    changed = True
+            if changed:
+                write_composer_card_records(root, records)
+    except Exception:
+        pass
+
+
 def merge_selected_posts(payload: dict) -> dict:
     root = library_root()
     if not root:
@@ -28924,12 +28969,15 @@ def merge_selected_posts(payload: dict) -> dict:
             )
             if source_post:
                 remove_build_previews_for_items(root, source_dir, source_post.get("items") or [])
-            if not remove_merged_source_directory(
+            source_rel = source_dir.relative_to(root).as_posix()
+            removed = remove_merged_source_directory(
                 source_dir,
                 source_post or {},
                 extra_names_by_path.get(source_dir.resolve().as_posix()),
-            ):
-                cleanup_deferred.append(source_dir.relative_to(root).as_posix())
+            )
+            cleanup_merged_upload_artifacts(root, source_dir, source_rel)
+            if not removed and source_dir.exists():
+                cleanup_deferred.append(source_rel)
 
     delete_library_index_paths(root, post_paths, recursive=True)
     refresh_library_index_paths(root, [final_dir.relative_to(root).as_posix()])
@@ -29023,6 +29071,7 @@ def move_post_to_collection(payload: dict) -> dict:
         post_json = merge_items_into_post(post, source_dir, merge_post, target_dir, post.get("items") or [])
         remove_build_previews_for_items(root, source_dir, post.get("items") or [])
         shutil.rmtree(source_dir)
+        cleanup_merged_upload_artifacts(root, source_dir, post.get("folder_path") or "")
         delete_library_index_paths(root, [post.get("folder_path") or ""], recursive=True)
         refresh_library_index_paths(root, [post_json["folder_path"]])
         data = current_library_snapshot(root)
@@ -29131,6 +29180,8 @@ def move_item_to_collection(payload: dict) -> dict:
         except FileNotFoundError:
             pass
     remove_source_post_after_move(source_dir, post, remaining_items)
+    if not remaining_items:
+        cleanup_merged_upload_artifacts(root, source_dir, post.get("folder_path") or "")
     refresh_library_index_paths(root, [
         post.get("folder_path") or "",
         post_json["folder_path"],
@@ -29665,7 +29716,7 @@ def unhide_saved_upload_refs(root: Path, saved_refs: list[tuple[str, str]]) -> N
     write_json(library_path, library)
 
 
-def uploaded_item_from_snapshot(snapshot: dict, folder_path: str, item_id: str) -> dict:
+def uploaded_item_from_snapshot(snapshot: dict, folder_path: str, item_id: str, root: Path | None = None) -> dict:
     for post in [
         *(snapshot.get("posts") or []),
         *(snapshot.get("changed_posts") or []),
@@ -29680,6 +29731,28 @@ def uploaded_item_from_snapshot(snapshot: dict, folder_path: str, item_id: str) 
                     "post": post,
                     "item": item,
                 }
+    if root is not None and folder_path:
+        rel_path = str(folder_path).replace("\\", "/").strip("/")
+        context = indexed_post_context(rel_path)
+        if context:
+            try:
+                target = safe_join(root, rel_path)
+            except ValueError:
+                target = None
+            if target is not None and target.is_dir():
+                post = post_from_folder(root, target, context)
+                if post:
+                    changed = snapshot.setdefault("changed_posts", [])
+                    if not any(str(p.get("folder_path") or "") == folder_path for p in changed):
+                        changed.append(post)
+                    for item in post.get("items") or []:
+                        if media_item_key(item) == item_id:
+                            return {
+                                "folder_path": folder_path,
+                                "item_id": item_id,
+                                "post": post,
+                                "item": item,
+                            }
     return {"folder_path": folder_path, "item_id": item_id}
 
 
@@ -29940,15 +30013,13 @@ def save_composer_uploads_at_root(payload: dict, root: Path) -> dict:
             continue
 
         original_name = Path(str(file_payload.get("name") or "")).name
-        title = file_stem(original_name) or f"upload-{upload_hash[:8]}"
-        if frame_capture:
-            original_name = timestamp_media_file_name(upload_root, upload_folders=True)
-            title = file_stem(original_name)
-        folder_name = safe_name(title, f"upload-{index:02d}") if frame_capture else unique_directory_name(upload_root, safe_name(title, f"upload-{index:02d}"))
+        ext = upload_media_extension(original_name, mime_type, media_type)
+        stamped_name = timestamp_media_file_name(upload_root, ext, upload_folders=True)
+        title = file_stem(stamped_name)
+        folder_name = title
         folder = upload_root / folder_name
         folder.mkdir(parents=True, exist_ok=True)
-        ext = upload_media_extension(original_name, mime_type, media_type)
-        file_name = original_name if frame_capture else unique_file_name(folder, safe_name(title, f"upload-{index:02d}"), ext)
+        file_name = stamped_name
         if binary_source:
             shutil.move(str(binary_source), str(folder / file_name))
         else:
@@ -29994,7 +30065,7 @@ def save_composer_uploads_at_root(payload: dict, root: Path) -> dict:
     unhide_saved_upload_refs(root, saved_refs)
     refresh_library_index_paths(root, [folder_path for folder_path, _ in saved_refs])
     snapshot = current_library_snapshot(root)
-    snapshot["saved"] = [uploaded_item_from_snapshot(snapshot, folder_path, item_id) for folder_path, item_id in saved_refs]
+    snapshot["saved"] = [uploaded_item_from_snapshot(snapshot, folder_path, item_id, root=root) for folder_path, item_id in saved_refs]
     return snapshot
 
 

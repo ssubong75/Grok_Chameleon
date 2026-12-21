@@ -246,7 +246,10 @@ composerAttach?.addEventListener("click", () => {
 document.getElementById("composer_upload_to_card")?.addEventListener("change", updateComposerFileAccept);
 
 document.getElementById("image_files")?.addEventListener("change", (event) => {
-  setComposerFiles(event.target.files).catch((error) => {
+  const pickedFiles = Array.from(event.target.files || []);
+  event.target.value = "";
+  if (!pickedFiles.length) return;
+  setComposerFiles(pickedFiles).catch((error) => {
     console.warn(error);
     showErrorPanel("Attachment read failed", error?.message || "Attachment read failed.");
   });

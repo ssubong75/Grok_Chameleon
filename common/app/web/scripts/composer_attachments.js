@@ -1238,6 +1238,7 @@
       toCard: document.getElementById("composer_upload_to_card")?.checked !== false,
     };
     let skippedVideo = false;
+    let hitLimit = false;
     for (const file of Array.from(files || [])) {
       const type = file.type || (mediaTypeForName(file.name) === "video" ? "video/mp4" : "image/jpeg");
       if (!type.startsWith("image/") && !type.startsWith("video/")) continue;
@@ -1250,7 +1251,10 @@
           if (isComposerVideoAttachment(composerAttachments[index])) removeComposerAttachmentAt(index, { markDismissed: false });
         }
       }
-      if (composerAttachments.length >= composerAttachmentLimit()) break;
+      if (composerAttachments.length >= composerAttachmentLimit()) {
+        hitLimit = true;
+        break;
+      }
       const dataUrl = composerFileTooLargeForDataUrl(file) ? "" : await fileToDataUrl(file);
       const saved = await saveComposerUploadAttachment(file, dataUrl, type, uploadOptions);
       const savedKey = saved?.upload_post_path && saved?.upload_item_id
@@ -1278,5 +1282,6 @@
     }
     trimComposerAttachmentsToLimit();
     renderComposerAttachments();
-    if (skippedVideo) setLibraryMessage("Enable To Card to upload a video.");
+    if (hitLimit) setLibraryMessage("Attachment limit reached.");
+    else if (skippedVideo) setLibraryMessage("Enable To Card to upload a video.");
   }
