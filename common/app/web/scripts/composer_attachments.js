@@ -96,6 +96,62 @@
     });
   }
 
+  // Files larger than this are never converted to Base64 data URLs in the renderer:
+  // a 400 MB video becomes a ~533 MB string, which exceeds the JS string limit and
+  // fails. Large files are uploaded as raw binary and referenced by their saved
+  // local /api/media URL instead.
+  const COMPOSER_DATA_URL_MAX_BYTES = 20 * 1024 * 1024;
+
+  function composerFileTooLargeForDataUrl(file) {
+    return Number(file?.size || 0) > COMPOSER_DATA_URL_MAX_BYTES;
+  }
+
+  function composerAttachmentHasLocalSource(attachment) {
+    return [attachment?.source_url, attachment?.upload_post_path, attachment?.detail_post_path]
+      .some((value) => String(value || "").trim());
+  }
+
+  function composerAttachmentTooLargeForDataUrl(attachment) {
+    if (Number(attachment?.size || 0) > COMPOSER_DATA_URL_MAX_BYTES) return true;
+    return false;
+  }
+
+  async function composerAttachmentSourceIsLarge(attachment) {
+    const sourceUrl = String(attachment?.source_url || "").trim();
+    if (!sourceUrl) return false;
+    try {
+      const response = await fetch(sourceUrl, { method: "HEAD" });
+      const length = Number(response.headers.get("Content-Length") || 0);
+      return length > COMPOSER_DATA_URL_MAX_BYTES;
+    } catch {
+      return false;
+    }
+  }
+
+  async function saveComposerUploadBinary(file, type, uploadOptions, provider, toCard, dimensions) {
+    const params = new URLSearchParams();
+    params.set("filename", file.name || "upload");
+    params.set("mime_type", type || file.type || "");
+    params.set("provider", provider || "");
+    params.set("to_card", toCard ? "1" : "0");
+    if (uploadOptions.accountId) params.set("account_id", uploadOptions.accountId);
+    if (dimensions?.width) params.set("width", String(dimensions.width));
+    if (dimensions?.height) params.set("height", String(dimensions.height));
+    const response = await fetch("/api/uploads/save-binary?" + params.toString(), {
+      method: "POST",
+      headers: { "Content-Type": "application/octet-stream" },
+      body: file,
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok || data?.ok === false) {
+      const message = data?.error || "API failed: /api/uploads/save-binary";
+      library_state.lastErrorText = message;
+      throw new Error(message);
+    }
+    library_state.apiReady = true;
+    return data;
+  }
+
   function hasVideoAttachment(attachments) {
     return attachments.some((attachment) => {
       return isComposerVideoAttachment(attachment);
@@ -188,14 +244,24 @@
         ...composerAttachmentMetadataForItem(post, item),
       };
     }
-    const response = await fetch(sourceUrl);
-    if (!response.ok) throw new Error("Detail video could not be read.");
-    const blob = await response.blob();
-    const dataUrl = await fileToDataUrl(blob);
+    let dataUrl = "";
+    let blobSize = Number(item.size || 0);
+    let blobType = "";
+    if (blobSize > COMPOSER_DATA_URL_MAX_BYTES || await composerAttachmentSourceIsLarge({ source_url: sourceUrl })) {
+      // Large local video: keep the local /api/media URL; the backend reads it from disk.
+      blobSize = blobSize || 0;
+    } else {
+      const response = await fetch(sourceUrl);
+      if (!response.ok) throw new Error("Detail video could not be read.");
+      const blob = await response.blob();
+      blobSize = blob.size;
+      blobType = blob.type || "";
+      if (!composerFileTooLargeForDataUrl(blob)) dataUrl = await fileToDataUrl(blob);
+    }
       return {
         name,
-        type: blob.type || item.mime_type || "video/mp4",
-        size: blob.size,
+        type: blobType || item.mime_type || "video/mp4",
+        size: blobSize,
         data_url: dataUrl,
         preview_url: detailVideoPreviewUrlForComposer(item, post) || detailPreviewUrlForComposer(item, post) || sourceUrl,
         source_url: sourceUrl,
@@ -711,7 +777,19 @@
     async function ensureComposerAttachmentDataUrl(attachment) {
       if (!attachment || attachment.data_url) return attachment;
       const sourceUrl = String(attachment.source_url || "").trim();
-      if (!sourceUrl) throw new Error("Attachment source is missing.");
+      if (composerAttachmentTooLargeForDataUrl(attachment) && composerAttachmentHasLocalSource(attachment)) {
+        // Large local media stays referenced by its saved path; no Base64 conversion.
+        return attachment;
+      }
+      if (!sourceUrl) {
+        if (composerAttachmentHasLocalSource(attachment)) return attachment;
+        throw new Error("Attachment source is missing.");
+      }
+      if (composerAttachmentHasLocalSource(attachment) && await composerAttachmentSourceIsLarge(attachment)) {
+        attachment.size = attachment.size || 0;
+        attachment.skip_data_url = true;
+        return attachment;
+      }
       if (!attachment.data_url_promise) {
         attachment.data_url_promise = (async () => {
           const response = await fetch(sourceUrl);
@@ -719,6 +797,10 @@
           const blob = await response.blob();
           attachment.type = blob.type || attachment.type || "image/jpeg";
           attachment.size = blob.size || attachment.size || 0;
+          if (composerFileTooLargeForDataUrl(blob) && composerAttachmentHasLocalSource(attachment)) {
+            attachment.skip_data_url = true;
+            return attachment;
+          }
           attachment.data_url = await fileToDataUrl(blob);
           return attachment;
         })().finally(() => {
@@ -734,6 +816,7 @@
 
     function scheduleComposerAttachmentDataUrl(attachment) {
       if (!attachment || attachment.data_url || attachment.data_url_promise) return;
+      if (composerAttachmentTooLargeForDataUrl(attachment) && composerAttachmentHasLocalSource(attachment)) return;
       const run = () => {
         if (!composerAttachments.includes(attachment)) return;
         ensureComposerAttachmentDataUrl(attachment).catch((error) => {
@@ -787,8 +870,24 @@
       if (!library_state.apiReady) return null;
       const provider = uploadOptions.provider ?? composerState.provider;
       const toCard = uploadOptions.toCard ?? (document.getElementById("composer_upload_to_card")?.checked !== false);
-      const dimensions = provider === "build" && type.startsWith("image/")
-        ? await readComposerImageDimensions(dataUrl) : {};
+      const useBinary = typeof Blob !== "undefined" && file instanceof Blob;
+      let dimensions = {};
+      if (provider === "build" && type.startsWith("image/")) {
+        if (dataUrl) {
+          dimensions = await readComposerImageDimensions(dataUrl);
+        } else if (useBinary) {
+          const objectUrl = URL.createObjectURL(file);
+          try {
+            dimensions = await readComposerImageDimensions(objectUrl);
+          } finally {
+            URL.revokeObjectURL(objectUrl);
+          }
+        }
+      }
+      if (useBinary) {
+        const binaryData = await saveComposerUploadBinary(file, type, uploadOptions, provider, toCard, dimensions);
+        return composerSavedUploadResult(binaryData);
+      }
       const data = await qApi("/api/uploads/save", {
         provider,
         account_id: uploadOptions.accountId || "",
@@ -801,6 +900,10 @@
           ...dimensions,
         }],
       });
+      return composerSavedUploadResult(data);
+    }
+
+    function composerSavedUploadResult(data) {
       applyLibrarySnapshot(data);
       const saved = Array.isArray(data?.saved) ? data.saved[0] : null;
       const post = saved?.post || null;
@@ -1148,7 +1251,7 @@
         }
       }
       if (composerAttachments.length >= composerAttachmentLimit()) break;
-      const dataUrl = await fileToDataUrl(file);
+      const dataUrl = composerFileTooLargeForDataUrl(file) ? "" : await fileToDataUrl(file);
       const saved = await saveComposerUploadAttachment(file, dataUrl, type, uploadOptions);
       const savedKey = saved?.upload_post_path && saved?.upload_item_id
         ? composerUploadAttachmentKey(saved.upload_post_path, saved.upload_item_id)

@@ -22027,6 +22027,145 @@ def startup_library_snapshot(root: Path | None = None) -> dict:
     return normalize_json_unicode(result)
 
 
+LOOSE_MEDIA_MIN_AGE_SECONDS = 3.0
+
+
+def _loose_media_referenced_files(folder: Path) -> set[str]:
+    meta = read_json(folder / "post.json", None)
+    names: set[str] = set()
+    if isinstance(meta, dict):
+        for item in meta.get("items") or []:
+            if isinstance(item, dict):
+                for key in ("file", "thumbnail", "poster"):
+                    value = str(item.get(key) or "").strip()
+                    if value:
+                        names.add(_nfc(Path(value).name))
+        for key in ("representative", "thumbnail", "poster"):
+            value = str(meta.get(key) or "").strip()
+            if value:
+                names.add(_nfc(Path(value).name))
+    return names
+
+
+def _adopt_loose_media_in_folder(root: Path, folder: Path, area: str) -> int:
+    """Move loose media files dropped via Finder directly into a library folder
+    into their own card folders so scan_library recognizes each as a post."""
+    if folder.is_symlink() or not folder.is_dir():
+        return 0
+    adopted = 0
+    entries = sorted_entries(folder)
+    referenced = _loose_media_referenced_files(folder)
+    meta = read_json(folder / "post.json", None)
+    thumb_names = {_nfc(name) for name in thumbnail_file_names(folder, meta if isinstance(meta, dict) else None)}
+    now = time.time()
+    for entry in entries:
+        try:
+            if entry.is_symlink() or not entry.is_file():
+                continue
+            name = entry.name
+            if name.startswith(".") or is_apple_metadata_file_name(name):
+                continue
+            media_type = media_type_for_name(name)
+            if not media_type:
+                continue
+            if _nfc(name) in referenced:
+                continue
+            if media_type == "image" and (_nfc(name) in thumb_names or is_grok_preview_image_file_name(name)):
+                continue
+            stat = entry.stat()
+            if stat.st_size <= 0:
+                continue
+            # Finder may still be copying a large file; wait until it is stable.
+            if now - stat.st_mtime < LOOSE_MEDIA_MIN_AGE_SECONDS:
+                continue
+            stem = safe_name(file_stem(name), "media")
+            folder_name = unique_directory_name(folder, stem)
+            if _nfc(folder_name) == _nfc(name):
+                folder_name = unique_directory_name(folder, f"{stem}-card")
+            target_dir = folder / folder_name
+            target_dir.mkdir(parents=False, exist_ok=False)
+            try:
+                os.replace(entry, target_dir / name)
+            except OSError:
+                try:
+                    target_dir.rmdir()
+                except OSError:
+                    pass
+                continue
+            rel_folder = target_dir.relative_to(root).as_posix()
+            stamp = datetime.fromtimestamp(stat.st_mtime, timezone.utc).isoformat().replace("+00:00", "Z")
+            mime_type = mimetypes.guess_type(name)[0] or f"{media_type}/{extension_for(name)}"
+            parts = Path(rel_folder).parts
+            post = {
+                "post_id": folder_name,
+                "source": "local",
+                "mode": "upload" if area == "upload" else "",
+                "title": file_stem(name),
+                "prompt": "",
+                "created_at": stamp,
+                "updated_at": stamp,
+                "folder_path": rel_folder,
+                "collection": parts[1] if area == "collection" and len(parts) > 1 else None,
+                "representative": name,
+                "items": [{
+                    "item_id": _nfc(file_stem(name)),
+                    "type": media_type,
+                    "file": name,
+                    "mime_type": mime_type,
+                    "role": "source" if area == "upload" else "result",
+                    "title": file_stem(name),
+                    "created_at": stamp,
+                    "size": stat.st_size,
+                }],
+            }
+            if area == "upload":
+                post["build_upload_card"] = True
+            write_json(target_dir / "post.json", post_json_from_post(post))
+            adopted += 1
+        except OSError:
+            continue
+    return adopted
+
+
+def adopt_loose_library_media(root: Path) -> int:
+    adopted = 0
+    for area in ("upload", "created", REFERENCE_DIRECTORY):
+        area_root = root / area
+        adopted += _adopt_loose_media_in_folder(root, area_root, area)
+        if area == "upload" and area_root.is_dir():
+            # Date buckets (upload/YYYY-MM-DD) hold card folders; loose files there count too.
+            for entry in sorted_entries(area_root):
+                if entry.is_dir() and not entry.is_symlink() and not entry.name.startswith(".") and not (entry / "post.json").exists():
+                    adopted += _adopt_loose_media_in_folder(root, entry, area)
+
+    def walk_collection(folder: Path, depth: int) -> None:
+        nonlocal adopted
+        if depth > 6 or folder.is_symlink() or not folder.is_dir():
+            return
+        adopted += _adopt_loose_media_in_folder(root, folder, "collection")
+        for entry in sorted_entries(folder):
+            if entry.is_dir() and not entry.is_symlink() and not entry.name.startswith("."):
+                walk_collection(entry, depth + 1)
+
+    collection_root = root / "collection"
+    if collection_root.is_dir():
+        for entry in sorted_entries(collection_root):
+            if entry.is_dir() and not entry.is_symlink() and not entry.name.startswith("."):
+                walk_collection(entry, 1)
+    # Stale binary upload temp files (crashed/aborted uploads) older than a day.
+    temp_dir = root / "upload" / ".binary_tmp"
+    if temp_dir.is_dir():
+        cutoff = time.time() - 86400
+        for entry in sorted_entries(temp_dir):
+            try:
+                if entry.is_file() and entry.stat().st_mtime < cutoff:
+                    entry.unlink()
+            except OSError:
+                pass
+    return adopted
+
+
+
 def scan_library(root: Path | None = None) -> dict:
     root = root or library_root()
     if not root:
@@ -22045,6 +22184,10 @@ def ensure_library_index(root: Path) -> None:
 
 def scan_library_unlocked(root: Path) -> dict:
     ensure_library_root(root)
+    try:
+        adopt_loose_library_media(root)
+    except Exception as exc:
+        log_event(f"adopt_loose_library_media failed: {exc}")
     normalize_library_json_files(root)
     collections = scan_collection_folders(root)
     posts = [
@@ -29761,17 +29904,29 @@ def save_composer_uploads_at_root(payload: dict, root: Path) -> dict:
     for index, file_payload in enumerate(files, start=1):
         if not isinstance(file_payload, dict):
             continue
+        binary_source = file_payload.get("_binary_source_path")
         data_url = str(file_payload.get("data_url") or "").strip()
-        if not data_url:
+        if not data_url and not binary_source:
             continue
-        mime_type = data_url_mime_type(data_url) or str(file_payload.get("type") or "").strip().lower()
+        if binary_source:
+            mime_type = str(file_payload.get("type") or "").strip().lower()
+        else:
+            mime_type = data_url_mime_type(data_url) or str(file_payload.get("type") or "").strip().lower()
         media_type = "video" if mime_type.startswith("video/") else "image" if mime_type.startswith("image/") else ""
         if media_type not in {"image", "video"}:
             raise RuntimeError("Upload must be an image or video.")
-        raw = decode_data_url(data_url)
-        if not raw:
-            raise RuntimeError("Upload file is empty.")
-        upload_hash = hashlib.sha256(raw).hexdigest()
+        if binary_source:
+            raw = None
+            if not Path(binary_source).is_file() or Path(binary_source).stat().st_size <= 0:
+                raise RuntimeError("Upload file is empty.")
+            upload_hash = str(file_payload.get("_binary_sha256") or "") or sha256_file(Path(binary_source))
+            raw_size = Path(binary_source).stat().st_size
+        else:
+            raw = decode_data_url(data_url)
+            if not raw:
+                raise RuntimeError("Upload file is empty.")
+            upload_hash = hashlib.sha256(raw).hexdigest()
+            raw_size = len(raw)
         existing = None if frame_capture else find_uploaded_media_by_hash(root, upload_hash)
         if existing:
             if to_card:
@@ -29794,7 +29949,10 @@ def save_composer_uploads_at_root(payload: dict, root: Path) -> dict:
         folder.mkdir(parents=True, exist_ok=True)
         ext = upload_media_extension(original_name, mime_type, media_type)
         file_name = original_name if frame_capture else unique_file_name(folder, safe_name(title, f"upload-{index:02d}"), ext)
-        (folder / file_name).write_bytes(raw)
+        if binary_source:
+            shutil.move(str(binary_source), str(folder / file_name))
+        else:
+            (folder / file_name).write_bytes(raw)
         item = {
             "item_id": file_stem(file_name),
             "type": media_type,
@@ -29804,7 +29962,7 @@ def save_composer_uploads_at_root(payload: dict, root: Path) -> dict:
             "title": title,
             "created_at": now,
             "updated_at": now,
-            "size": len(raw),
+            "size": raw_size,
             "upload_hash": upload_hash,
         }
         if payload.get("provider") == "build" and media_type == "image":
@@ -29838,6 +29996,93 @@ def save_composer_uploads_at_root(payload: dict, root: Path) -> dict:
     snapshot = current_library_snapshot(root)
     snapshot["saved"] = [uploaded_item_from_snapshot(snapshot, folder_path, item_id) for folder_path, item_id in saved_refs]
     return snapshot
+
+
+BINARY_UPLOAD_CHUNK_BYTES = 1024 * 1024
+
+
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        while True:
+            chunk = handle.read(BINARY_UPLOAD_CHUNK_BYTES)
+            if not chunk:
+                break
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def save_composer_binary_upload(handler, parsed) -> dict:
+    """Save a raw (application/octet-stream) composer upload without Base64/JSON.
+
+    Metadata arrives as URL-encoded query parameters (UTF-8, so Korean file names
+    survive). The body is streamed to a temporary file in 1 MB chunks, then handed
+    to the existing save_composer_uploads() logic so the response shape, dedupe,
+    To Card handling and index refresh stay identical to the JSON endpoint.
+    """
+    query = parse_qs(parsed.query)
+
+    def param(name: str, default: str = "") -> str:
+        values = query.get(name)
+        return str(values[0]) if values else default
+
+    root = library_root()
+    if not root:
+        raise RuntimeError("Library path is not set.")
+    try:
+        length = int(handler.headers.get("Content-Length") or "0")
+    except ValueError:
+        length = 0
+    if length <= 0:
+        raise RuntimeError("Upload file is empty.")
+    provider = param("provider").strip()
+    to_card_raw = param("to_card", "1").strip().lower()
+    to_card = to_card_raw not in {"0", "false", "no", "off"}
+    name = Path(param("filename") or param("name") or "upload").name
+    mime_type = (param("mime_type") or param("type") or "").strip().lower()
+    if not mime_type or mime_type == "application/octet-stream":
+        guessed = mimetypes.guess_type(name)[0] or ""
+        mime_type = guessed or mime_type
+    if not mime_type and media_type_for_name(name) == "video":
+        mime_type = "video/mp4"
+    temp_dir = root / "upload" / ".binary_tmp"
+    temp_dir.mkdir(parents=True, exist_ok=True)
+    temp_path = temp_dir / f".upload-{os.getpid()}-{threading.get_ident()}-{secrets.token_hex(6)}.part"
+    digest = hashlib.sha256()
+    remaining = length
+    try:
+        with temp_path.open("wb") as out:
+            while remaining > 0:
+                chunk = handler.rfile.read(min(BINARY_UPLOAD_CHUNK_BYTES, remaining))
+                if not chunk:
+                    break
+                out.write(chunk)
+                digest.update(chunk)
+                remaining -= len(chunk)
+        if remaining > 0:
+            raise RuntimeError("Upload was interrupted before the whole file arrived.")
+        file_payload = {
+            "name": name,
+            "type": mime_type,
+            "size": length,
+            "_binary_source_path": str(temp_path),
+            "_binary_sha256": digest.hexdigest(),
+        }
+        for key in ("width", "height"):
+            if param(key):
+                file_payload[key] = param(key)
+        payload = {
+            "provider": provider,
+            "account_id": param("account_id"),
+            "to_card": to_card,
+            "files": [file_payload],
+        }
+        return save_composer_uploads(payload)
+    finally:
+        try:
+            temp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 def remove_upload_from_composer_list(payload: dict) -> dict:
@@ -30516,6 +30761,13 @@ class Handler(SimpleHTTPRequestHandler):
 
     def do_POST(self):
         parsed = urlparse(self.path)
+        if parsed.path == "/api/uploads/save-binary":
+            try:
+                cancel_scheduled_shutdown_for_request(parsed.path, "POST")
+                self.send_json(save_composer_binary_upload(self, parsed))
+            except Exception as exc:
+                self.handle_error(exc)
+            return
         payload = self.read_body_json()
         try:
             if parsed.path == "/api/browser/closing":
