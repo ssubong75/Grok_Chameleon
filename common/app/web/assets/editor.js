@@ -2879,10 +2879,120 @@ function transformActiveObject(action) {
   return true;
 }
 
+function rotateCanvasQuarter(source, clockwise) {
+  const output = document.createElement("canvas");
+  output.width = Math.max(1, source.height || 1);
+  output.height = Math.max(1, source.width || 1);
+  const ctx = output.getContext("2d");
+  if (!ctx) return output;
+  ctx.imageSmoothingEnabled = false;
+  ctx.translate(output.width / 2, output.height / 2);
+  ctx.rotate((clockwise ? 90 : -90) * Math.PI / 180);
+  ctx.drawImage(source, -source.width / 2, -source.height / 2);
+  return output;
+}
+
+function rotateBoardRectQuarter(rect, clockwise, oldWidth, oldHeight, scaleX, scaleY) {
+  if (!rect) return rect;
+  const x = Number(rect.x) || 0;
+  const y = Number(rect.y) || 0;
+  const width = Number(rect.width) || 0;
+  const height = Number(rect.height) || 0;
+  const next = clockwise
+    ? { x: oldHeight - (y + height), y: x, width: height, height: width }
+    : { x: y, y: oldWidth - (x + width), width: height, height: width };
+  return {
+    ...rect,
+    x: next.x * scaleX,
+    y: next.y * scaleY,
+    width: next.width * scaleX,
+    height: next.height * scaleY,
+  };
+}
+
+function rotateBoardObjectsQuarter(clockwise, oldWidth, oldHeight, scaleX, scaleY) {
+  objects.forEach((object) => {
+    const metrics = objectMetrics(object);
+    const centerX = metrics.left + metrics.width / 2;
+    const centerY = metrics.top + metrics.height / 2;
+    const nextCenterX = clockwise ? oldHeight - centerY : centerY;
+    const nextCenterY = clockwise ? centerX : oldWidth - centerX;
+    const nextWidth = metrics.width * scaleX;
+    const nextHeight = metrics.height * scaleY;
+    object.el.style.left = (nextCenterX * scaleX - nextWidth / 2) + "px";
+    object.el.style.top = (nextCenterY * scaleY - nextHeight / 2) + "px";
+    object.el.style.width = nextWidth + "px";
+    object.el.style.height = nextHeight + "px";
+    object.rotation = Number(object.rotation || 0) + (clockwise ? 90 : -90);
+    if (object.type === "text") {
+      const fontSize = parseFloat(object.el.style.fontSize || String(editor.textSize)) || editor.textSize;
+      object.el.style.fontSize = Math.max(1, fontSize * scaleY) + "px";
+    }
+    if (object.sourceBoardRect) {
+      object.sourceBoardRect = rotateBoardRectQuarter(object.sourceBoardRect, clockwise, oldWidth, oldHeight, scaleX, scaleY);
+    }
+    if (object.rect) {
+      object.rect = {
+        x: parseFloat(object.el.style.left) || 0,
+        y: parseFloat(object.el.style.top) || 0,
+        width: nextWidth,
+        height: nextHeight,
+      };
+    }
+    if (object.point) {
+      object.point = {
+        x: parseFloat(object.el.style.left) || 0,
+        y: parseFloat(object.el.style.top) || 0,
+      };
+    }
+    updateObjectTransform(object);
+    if (object.type === "raster") applyTransformFeatherToObject(object, object.sourceFeather ?? editor.selectionFeather);
+    syncObjectRecord(object);
+  });
+}
+
+function rotateWholeImage(clockwise) {
+  if (!baseCanvas.width || !baseCanvas.height || !basePaint) return false;
+  filterBaselineCanvas = null;
+  const oldBoardWidth = Math.max(1, paintCanvas?.width || board?.offsetWidth || 1);
+  const oldBoardHeight = Math.max(1, paintCanvas?.height || board?.offsetHeight || 1);
+  const rotatedBase = rotateCanvasQuarter(baseCanvas, clockwise);
+  baseCanvas.width = rotatedBase.width;
+  baseCanvas.height = rotatedBase.height;
+  basePaint.clearRect(0, 0, baseCanvas.width, baseCanvas.height);
+  basePaint.drawImage(rotatedBase, 0, 0);
+  if (paintCanvas && paint) {
+    const rotatedPaint = rotateCanvasQuarter(paintCanvas, clockwise);
+    paintCanvas.width = rotatedPaint.width;
+    paintCanvas.height = rotatedPaint.height;
+    paint.clearRect(0, 0, paintCanvas.width, paintCanvas.height);
+    paint.drawImage(rotatedPaint, 0, 0);
+  }
+  viewState = { ...viewState, rotate: 0, panX: 0, panY: 0 };
+  layoutCanvasBoard();
+  syncCanvasSize();
+  const newBoardWidth = Math.max(1, paintCanvas?.width || board?.offsetWidth || 1);
+  const newBoardHeight = Math.max(1, paintCanvas?.height || board?.offsetHeight || 1);
+  const scaleX = newBoardWidth / Math.max(1, oldBoardHeight);
+  const scaleY = newBoardHeight / Math.max(1, oldBoardWidth);
+  rotateBoardObjectsQuarter(clockwise, oldBoardWidth, oldBoardHeight, scaleX, scaleY);
+  if (editor.selectionRect) {
+    editor.selectionRect = rotateBoardRectQuarter(editor.selectionRect, clockwise, oldBoardWidth, oldBoardHeight, scaleX, scaleY);
+    showSelectionOverlay(editor.selectionRect);
+  }
+  applyView({ status: false });
+  drawVisibleImage();
+  pushHistory({ force: true });
+  return true;
+}
+
 function applyTransformControl(action, viewFallback) {
   if (transformActiveObject(action)) return true;
   if (currentTool === "transform" && editor.selectionRect && makeTransformObjectFromSelection()) {
     return transformActiveObject(action);
+  }
+  if (action === "rotateLeft" || action === "rotateRight") {
+    if (rotateWholeImage(action === "rotateRight")) return true;
   }
   if (viewFallback) setView(viewFallback(), { record: true });
   return false;

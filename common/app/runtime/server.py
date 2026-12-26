@@ -25179,7 +25179,7 @@ def save_image_response_item(
         if not size_matches or not valid:
             raise RuntimeError("Build image download validation failed.")
         ext = str(validation.get("extension") or image_file_extension(item) or "jpg")
-        file_name = unique_media_file_name(folder, f"image-{index:02d}", ext)
+        file_name = timestamp_media_file_name(folder, ext)
         target = folder / file_name
         os.replace(part_path, target)
         build_video_debug_event("image_save_finalized", {
@@ -26326,7 +26326,7 @@ def created_post_folder(root: Path, prompt: str) -> tuple[Path, str]:
     date_name = datetime.now().strftime("%Y-%m-%d")
     parent = root / "created" / date_name
     parent.mkdir(parents=True, exist_ok=True)
-    preferred = f"build-{uuid.uuid4().hex[:12]}"
+    preferred = datetime.now().strftime("%y%m%d_%H%M%S")
     folder_name = unique_directory_name(parent, preferred)
     folder = parent / folder_name
     folder.mkdir(parents=True, exist_ok=True)
