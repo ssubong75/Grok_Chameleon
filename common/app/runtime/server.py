@@ -22027,9 +22027,6 @@ def startup_library_snapshot(root: Path | None = None) -> dict:
     return normalize_json_unicode(result)
 
 
-LOOSE_MEDIA_MIN_AGE_SECONDS = 3.0
-
-
 def _loose_media_referenced_files(folder: Path) -> set[str]:
     meta = read_json(folder / "post.json", None)
     names: set[str] = set()
@@ -22124,9 +22121,6 @@ def _adopt_loose_media_in_folder(root: Path, folder: Path, area: str) -> int:
                 continue
             stat = entry.stat()
             if stat.st_size <= 0:
-                continue
-            # Finder may still be copying a large file; wait until it is stable.
-            if now - stat.st_mtime < LOOSE_MEDIA_MIN_AGE_SECONDS:
                 continue
             if in_place:
                 pending.append({
