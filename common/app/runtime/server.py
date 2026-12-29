@@ -29084,20 +29084,44 @@ def move_post_to_collection(payload: dict) -> dict:
         raise RuntimeError("The selected post is already in this folder.")
     target_name = unique_directory_name(target_parent, source_dir.name)
     target_dir = target_parent / target_name
-    remove_build_previews_for_items(root, source_dir, post.get("items") or [])
-    shutil.move(str(source_dir), str(target_dir))
     collection_id = Path(collection_path).name
     target_path = target_dir.relative_to(root).as_posix()
-    cleaned_items = remove_embedded_preview_files(target_dir, post.get("items") or [])
-    post_json = post_json_from_post(
-        post,
-        folder_path=target_path,
-        collection=collection_id,
-        items=cleaned_items,
-        representative=representative_for_remaining_items(cleaned_items),
-    )
-    write_json(target_dir / "post.json", post_json)
-    refresh_collection_post_jsons(root, target_dir)
+    if post.get("area") == "collection":
+        # Move the entire folder, retaining child posts and custom metadata.
+        meta = read_json(source_dir / "post.json", {})
+        if not isinstance(meta, dict):
+            raise RuntimeError("Invalid folder metadata.")
+        original_meta = dict(meta)
+        meta = meta or post_json_from_post(post)
+        if meta.get("folder_role") == "collection_group" and target_parent != safe_join(root, collection_path):
+            meta.update(folder_role="container", mode="collection_group_item")
+        meta.update(folder_path=target_path, collection=collection_id)
+        meta.pop("grid_slot", None)
+        meta.pop("order", None)
+        source_dir.rename(target_dir)
+        try:
+            write_json(target_dir / "post.json", meta)
+            refresh_collection_post_jsons(root, target_dir)
+        except Exception:
+            target_dir.rename(source_dir)
+            refresh_collection_post_jsons(root, source_dir)
+            if original_meta:
+                write_json(source_dir / "post.json", original_meta)
+            raise
+        post_json = meta
+    else:
+        remove_build_previews_for_items(root, source_dir, post.get("items") or [])
+        shutil.move(str(source_dir), str(target_dir))
+        cleaned_items = remove_embedded_preview_files(target_dir, post.get("items") or [])
+        post_json = post_json_from_post(
+            post,
+            folder_path=target_path,
+            collection=collection_id,
+            items=cleaned_items,
+            representative=representative_for_remaining_items(cleaned_items),
+        )
+        write_json(target_dir / "post.json", post_json)
+        refresh_collection_post_jsons(root, target_dir)
     delete_library_index_paths(root, [post.get("folder_path") or ""], recursive=True)
     refresh_library_index_paths(root, [post_json["folder_path"]], recursive=True)
     data = current_library_snapshot(root)

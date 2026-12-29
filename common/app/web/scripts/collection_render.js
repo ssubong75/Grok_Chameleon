@@ -34,6 +34,49 @@
   }
 
 
+  function isCollectionFolderPost(post) {
+    return Boolean(post && (
+      post.folder_role === "container"
+      || (String(post.mode || "").toLowerCase() === "folder" && !(post.items || []).length)
+    ));
+  }
+
+
+  function openCollectionPostOrFolder(post) {
+    if (post.mode === "collection_group_item") {
+      library_state.collectionSecondMainAggregate = null;
+      library_state.selectedCollectionGroupPath = post.folder_path;
+      library_state.selectedCollectionPostPath = "";
+      library_state.collectionActionLevel = "group";
+      library_state.collectionDraftLayout = null;
+      replaceCurrentBrowserHistoryState();
+      renderCollectionFolders();
+      return;
+    }
+    if (isCollectionFolderPost(post)) {
+      const collection = library_state.collections.find((item) => String(post.folder_path || "").startsWith(`${item.path}/`));
+      if (collection) {
+        openCollectionAggregate(collection, "folder", post.folder_path, collectionPostPathTitle(post));
+        return;
+      }
+      library_state.collectionSecondMainAggregate = null;
+      library_state.selectedCollectionGroupPath = post.folder_path;
+      library_state.selectedCollectionPostPath = "";
+      library_state.collectionActionLevel = "group";
+      replaceCurrentBrowserHistoryState();
+      renderCollectionFolders();
+      return;
+    }
+    library_state.collectionSecondMainAggregate = null;
+    library_state.selectedCollectionPostPath = post.folder_path;
+    library_state.collectionActionLevel = "second";
+    replaceCurrentBrowserHistoryState();
+    selectLibraryPost(post, { loadFull: false });
+    renderSecondMain(post);
+    openScreen("2nd_main", "b_collection_nav_btn");
+  }
+
+
   function itemSecondMainPosts(post) {
     if (!post) return [];
     const collection = library_state.collections.find((item) => String(post.folder_path || "").startsWith(`${item.path}/`));
@@ -71,6 +114,9 @@
   function collectionAggregateItems(aggregate) {
     if (!aggregate) return [];
     const { collection } = aggregate;
+    if (aggregate.kind === "folder") {
+      return collectionChildPosts(collection, aggregate.path).filter((post) => post.folder_role !== "collection_group");
+    }
     if (aggregate.kind === "group") {
       return collectionChildPosts(collection, aggregate.path).filter((post) => post.folder_role !== "collection_group");
     }
@@ -86,6 +132,10 @@
 
   function collectionAggregateParents(aggregate) {
     if (!aggregate) return [];
+    if (aggregate.kind === "folder") {
+      const folder = (aggregate.collection.posts || []).find((post) => post.folder_path === aggregate.path);
+      return folder ? [folder] : [];
+    }
     if (aggregate.kind === "group") {
       const group = (aggregate.collection.posts || []).find((post) => post.folder_path === aggregate.path);
       return group ? [group] : [];
@@ -95,6 +145,18 @@
 
 
   function collectionAggregatePosts(aggregate) {
+    if (!aggregate) return [];
+    if (aggregate.kind === "folder") {
+      // A folder item such as "조합" contains post folders. Render each direct
+      // child post once; do not descend into those posts and turn their folder
+      // names into another collection-grid level.
+      return collectionAggregateItems(aggregate)
+        .filter((post) => post.folder_role !== "container"
+          && post.folder_role !== "collection_group"
+          && Array.isArray(post.items)
+          && post.items.length > 0)
+        .sort(comparePostsByRecentActivity);
+    }
     const seen = new Set();
     const posts = [];
     for (const item of collectionAggregateItems(aggregate)) {
@@ -317,7 +379,7 @@
     const collection = library_state.collections.find((item) => item.path === library_state.selectedCollectionPath);
     const groupPath = library_state.selectedCollectionGroupPath;
     if (grid && collection && groupPath) {
-      const group = collectionDirectPosts(collection).find((item) => item.folder_path === groupPath);
+      const group = collection.posts.find((item) => item.folder_path === groupPath);
       if (group?._indexed_children_has_more && !group._indexed_children_loading && grid.scrollHeight - grid.scrollTop - grid.clientHeight <= 180) {
         loadIndexedCollectionPostContents(groupPath, { append: true }).then(() => renderCollectionFolders()).catch((error) => console.warn(error));
       }
@@ -481,13 +543,15 @@
 
   let collectionCategoryMovePending = false;
 
-  async function moveCollectionCardToCategory(postPath, categoryPath) {
+  async function moveCollectionCardToCategory(postPath, categoryPath, groupPath = "") {
     if (collectionCategoryMovePending || !postPath || !categoryPath) return;
     const source = library_state.collections.find((category) => (
-      collectionDirectPosts(category).some((post) => post.folder_path === postPath)
+      (category.posts || []).some((post) => post.folder_path === postPath)
     ));
     const target = library_state.collections.find((category) => category.path === categoryPath);
-    if (!source || !target || source.path === target.path) return;
+    const destination = groupPath || categoryPath;
+    if (!source || !target || destination === postPath || destination.startsWith(postPath + "/")
+        || postPath.slice(0, postPath.lastIndexOf("/")) === destination) return;
     if (!library_state.apiReady) {
       setLibraryMessage("Move needs the local app launcher.");
       return;
@@ -495,7 +559,7 @@
     collectionCategoryMovePending = true;
     try {
       const data = await qApi("/api/collection/move-post", {
-        post_path: postPath, collection_path: categoryPath, target_parent_path: "",
+        post_path: postPath, collection_path: categoryPath, target_parent_path: groupPath,
       });
       // Retire the old path, including stale indexed pages started before this move.
       applyLibrarySnapshot({ ...data, deleted_paths: [...(data.deleted_paths || []), postPath] });
@@ -511,64 +575,164 @@
       }
       library_state.selectedItems?.delete(postPath);
       library_state.selectedCollectionPath = categoryPath;
+      library_state.selectedCollectionGroupPath = groupPath;
+      library_state.selectedCollectionPostPath = data.selected_path || "";
+      library_state.collectionActionLevel = "second";
+      if (library_state.libraryIndexEnabled) {
+        await loadIndexedCollectionPosts(categoryPath, { force: true });
+        if (groupPath) await loadIndexedCollectionPostContents(groupPath, { force: true });
+      }
       library_state.collectionSort = collectionSortModeFor(categoryPath);
       replaceCurrentBrowserHistoryState();
       renderCollectionFolders();
-      toast("Moved to category.");
+      toast(groupPath ? "Moved to group." : "Moved to category.");
     } finally {
       collectionCategoryMovePending = false;
     }
   }
 
-  async function moveCollectionItemToGroup(postPath, collection, groupPath) {
-    if (collectionCategoryMovePending || !postPath || !collection) return;
-    const parentPath = String(postPath).split('/').slice(0, -1).join('/');
-    const destination = groupPath || collection.path;
-    if (parentPath === destination) return;
-    if (!library_state.apiReady) { setLibraryMessage("Move needs the local app launcher."); return; }
-    collectionCategoryMovePending = true;
-    try {
-      const data = await qApi("/api/collection/move-post", {
-        post_path: postPath, collection_path: collection.path, target_parent_path: groupPath || "",
-      });
-      applyLibrarySnapshot({ ...data, deleted_paths: [...(data.deleted_paths || []), postPath] });
-      library_state.selectedCollectionPath = collection.path;
-      library_state.selectedCollectionGroupPath = groupPath || "";
-      library_state.selectedCollectionPostPath = data.selected_path || "";
-      library_state.collectionActionLevel = "second";
-      library_state.collectionDraftLayout = null;
-      collectionFolderGridStablePosts = [];
-      if (library_state.libraryIndexEnabled) {
-        await loadIndexedCollectionPosts(collection.path, { force: true });
-        if (groupPath) await loadIndexedCollectionPostContents(groupPath, { force: true });
+  const collectionGroupType = "application/x-grok-q-collection-group";
+  const collectionItemType = "application/x-grok-q-collection-post";
+  let collectionDrag = null;
+
+  function collectionGroups(collection) {
+    return collectionDirectPosts(collection)
+      .filter(post => post.folder_role === "collection_group")
+      .sort((a, b) => (Number(a.grid_slot) || 0) - (Number(b.grid_slot) || 0)
+        || (Number(a.order) || 0) - (Number(b.order) || 0));
+  }
+
+  function beginCollectionDrag(event, card, path, group) {
+    event.dataTransfer.effectAllowed = "move";
+    event.dataTransfer.setData(group ? collectionGroupType : collectionItemType, path);
+    collectionDrag = { path, group, card, parent: path.slice(0, path.lastIndexOf("/")) };
+    if (!group) library_state.draggingCollectionPostPath = path;
+    card.classList.add("dragging");
+  }
+
+  function cancelCategoryHover(drag) {
+    clearTimeout(drag.timer);
+    drag.hover = null;
+  }
+
+  function clearGroupPreview() {
+    document.querySelector(".collection_group_preview")?.remove();
+    document.querySelector(".collection_group_list.preview-hidden")?.classList.remove("preview-hidden");
+    document.querySelector(".collection_1st_card.preview-category")?.classList.remove("preview-category");
+  }
+
+  function endCollectionDrag() {
+    const drag = collectionDrag;
+    if (!drag) return;
+    cancelCategoryHover(drag);
+    collectionDrag = null;
+    library_state.draggingCollectionPostPath = "";
+    drag.card.classList.remove("dragging");
+    clearGroupPreview();
+    document.querySelectorAll(".collection_1st_card").forEach(clearGroupHighlight);
+    if (drag.refresh) renderCollectionFolders();
+  }
+
+  function previewGroupTargets(collection, card) {
+    const drag = collectionDrag;
+    if (!drag || drag.hover === card) return;
+    cancelCategoryHover(drag);
+    drag.hover = card;
+    drag.timer = setTimeout(async () => {
+      try {
+        if (library_state.libraryIndexEnabled) {
+          // Do not replace the source card while Chromium owns the drag.
+          while (collectionDrag === drag && drag.hover === card && !collection.indexed_loading
+              && (!collection.indexed_loaded || collection.indexed_has_more)) {
+            const offset = collection.indexed_offset;
+            await loadIndexedCollectionPosts(collection.path, { append: !!collection.indexed_loaded });
+            if (offset === collection.indexed_offset) break;
+          }
+        }
+        if (collectionDrag !== drag || drag.hover !== card) return;
+        clearGroupPreview();
+        if (collection.path === library_state.selectedCollectionPath) return;
+        const original = document.querySelector(".collection_group_list");
+        const preview = document.createElement("div");
+        preview.className = "collection_group_list collection_group_preview";
+        for (const group of collectionGroups(collection)) {
+          const target = document.createElement("button");
+          target.type = "button";
+          target.className = "collection_1st_card";
+          target.textContent = readableName(group.folderName) || group.title || "Group";
+          bindCollectionGroupDrop(target, collection, group.folder_path);
+          preview.append(target);
+        }
+        if (!preview.childElementCount) preview.textContent = "No groups";
+        original.after(preview);
+        original.classList.add("preview-hidden");
+        card.classList.add("preview-category");
+      } catch (error) {
+        if (collectionDrag === drag) showErrorPanel("Load groups failed", error.message);
       }
-      renderCollectionFolders();
-      toast("Moved to group.");
-    } finally {
-      collectionCategoryMovePending = false;
+    }, 500);
+  }
+
+  async function reorderCollectionGroup(collection, path, target, edge) {
+    const groups = collectionGroups(collection);
+    const from = groups.findIndex(post => post.folder_path === path);
+    if (from < 0 || path === target) return;
+    const [moved] = groups.splice(from, 1);
+    const to = groups.findIndex(post => post.folder_path === target);
+    if (to < 0) return;
+    const slot = to + (edge === "after" ? 1 : 0);
+    if (slot === from) return;
+    groups.splice(slot, 0, moved);
+    const posts = groups.map((post, index) => ({path: post.folder_path, order:index, grid_slot:index}));
+    await saveCollectionLayout({collection_path:collection.path, posts});
+    const live = library_state.collections.find(c => c.path === collection.path);
+    const positions = new Map(posts.map(p => [p.path, p.order]));
+    for (const post of collectionGroups(live)) {
+      if (positions.has(post.folder_path)) post.order = post.grid_slot = positions.get(post.folder_path);
     }
+    renderCollectionFolders();
+  }
+
+  function clearGroupHighlight(button) {
+    button.classList.remove("drop-target", "insert-before", "insert-after");
   }
 
   function bindCollectionGroupDrop(button, collection, groupPath) {
-    button.addEventListener("dragover", (event) => {
-      if (!dataTransferHasType(event, "application/x-grok-q-collection-post")) return;
-      const source = library_state.draggingCollectionPostPath || "";
-      if (source && source.split('/').slice(0, -1).join('/') === (groupPath || collection.path)) return;
+    button.dataset.groupPath = groupPath;
+    function action(event) {
+      const drag = collectionDrag;
+      if (!drag || drag.path === groupPath || drag.parent === groupPath
+          || groupPath.startsWith(drag.path + "/")) return "";
+      if (drag.group && drag.parent === collection.path) {
+        const rect = button.getBoundingClientRect();
+        const fraction = (event.clientY - rect.top) / rect.height;
+        if (fraction < .27) return "before";
+        if (fraction > .73) return "after";
+      }
+      return "move";
+    }
+    button.addEventListener("dragover", event => {
+      const mode = action(event);
+      clearGroupHighlight(button);
+      if (!mode) return;
       event.preventDefault();
       event.dataTransfer.dropEffect = "move";
-      button.classList.add("drop-target");
+      button.classList.add(mode === "move" ? "drop-target" : "insert-" + mode);
     });
-    button.addEventListener("dragleave", (event) => {
-      if (!event.relatedTarget || !button.contains(event.relatedTarget)) button.classList.remove("drop-target");
+    button.addEventListener("dragleave", event => {
+      if (!button.contains(event.relatedTarget)) clearGroupHighlight(button);
     });
-    button.addEventListener("drop", (event) => {
-      if (!dataTransferHasType(event, "application/x-grok-q-collection-post")) return;
+    button.addEventListener("drop", event => {
+      const mode = action(event);
+      if (!mode) return;
       event.preventDefault();
       event.stopPropagation();
-      button.classList.remove("drop-target");
-      const postPath = event.dataTransfer.getData("application/x-grok-q-collection-post") || library_state.draggingCollectionPostPath;
-      library_state.draggingCollectionPostPath = "";
-      moveCollectionItemToGroup(postPath, collection, groupPath).catch((error) => showErrorPanel("Move failed", error?.message || "Move failed."));
+      const path = collectionDrag.path;
+      endCollectionDrag();
+      const work = mode === "move"
+        ? moveCollectionCardToCategory(path, collection.path, groupPath)
+        : reorderCollectionGroup(collection, path, groupPath, mode);
+      work.catch(error => showErrorPanel("Move failed", error.message));
     });
   }
 
@@ -655,6 +819,10 @@
 
 
   function renderCollectionFolders() {
+    if (collectionDrag) {
+      collectionDrag.refresh = true;
+      return;
+    }
     const firstList = document.querySelector(".collection_1st_card_list");
     if (!firstList) return;
     if (!library_state.collections.some((collection) => collection.path === library_state.selectedCollectionPath)) {
@@ -714,23 +882,29 @@
       });
       card.addEventListener("dragend", () => card.classList.remove("dragging"));
       card.addEventListener("dragover", (event) => {
-        const itemDrag = dataTransferHasType(event, "application/x-grok-q-collection-post");
+        const itemDrag = Boolean(collectionDrag);
         if (!itemDrag && !dataTransferHasType(event, "application/x-grok-q-collection")) return;
-        if (itemDrag && library_state.draggingCollectionPostPath?.startsWith(`${collection.path}/`)) return;
+        if (itemDrag) {
+          previewGroupTargets(collection, card);
+          if (collectionDrag.parent === collection.path) return;
+        }
         event.preventDefault();
         event.dataTransfer.dropEffect = "move";
         if (itemDrag) card.classList.add("drop-target");
       });
       card.addEventListener("dragleave", (event) => {
-        if (!event.relatedTarget || !card.contains(event.relatedTarget)) card.classList.remove("drop-target");
+        if (!card.contains(event.relatedTarget)) {
+          card.classList.remove("drop-target");
+          if (collectionDrag?.hover === card) cancelCategoryHover(collectionDrag);
+        }
       });
       card.addEventListener("drop", (event) => {
         event.preventDefault();
         event.stopPropagation();
         card.classList.remove("drop-target");
-        const itemPath = event.dataTransfer.getData("application/x-grok-q-collection-post");
+        const itemPath = collectionDrag?.path;
         if (itemPath) {
-          library_state.draggingCollectionPostPath = "";
+          endCollectionDrag();
           moveCollectionCardToCategory(itemPath, collection.path)
             .catch((error) => showErrorPanel("Move failed", error?.message || "Move failed."));
           return;
@@ -750,7 +924,7 @@
     if (groupList) {
       groupList.replaceChildren();
       if (collection) {
-        for (const item of collectionDirectPosts(collection).filter((post) => post.folder_role === "collection_group")) {
+        for (const item of collectionGroups(collection)) {
           const button = document.createElement("button");
           button.type = "button";
           button.className = `collection_1st_card${library_state.selectedCollectionGroupPath === item.folder_path ? " active" : ""}`;
@@ -774,6 +948,9 @@
             }
             renderCollectionFolders();
           });
+          button.draggable = true;
+          button.addEventListener("dragstart", event => beginCollectionDrag(event, button, item.folder_path, true));
+          button.addEventListener("dragend", endCollectionDrag);
           bindCollectionGroupDrop(button, collection, item.folder_path);
           groupList.append(button);
         }
@@ -829,7 +1006,7 @@
     document.querySelector(".collection_item_title_btn")?.classList.toggle("active", library_state.collectionActionLevel === "second");
     const scope = String(library_state.selectedCollectionGroupPath || collection?.path || "");
     if (collection && library_state.selectedCollectionGroupPath && library_state.libraryIndexEnabled) {
-      const group = collectionDirectPosts(collection).find((item) => item.folder_path === library_state.selectedCollectionGroupPath);
+      const group = collection.posts.find((item) => item.folder_path === library_state.selectedCollectionGroupPath);
       if (group && !group._indexed_children_loaded && !group._indexed_children_loading && typeof loadIndexedCollectionPostContents === "function") {
         loadIndexedCollectionPostContents(group.folder_path).then((loaded) => {
           if (loaded) renderCollectionFolders();
@@ -877,6 +1054,7 @@
       collectionFolderGridStablePosts = [];
       library_state.selectedCollectionPostPath = "";
       renderCollectionGridMessage(grid, scope, "No items yet.");
+      if (library_state.selectedCollectionGroupPath) bindCollectionGridDrop(grid, collection);
       return;
     }
     if (
@@ -941,44 +1119,34 @@
             }
           });
           card.addEventListener("dblclick", () => {
-            library_state.collectionSecondMainAggregate = null;
-            library_state.selectedCollectionPostPath = post.folder_path;
-            library_state.collectionActionLevel = "second";
-            replaceCurrentBrowserHistoryState();
-            selectLibraryPost(post, { loadFull: false });
-            renderSecondMain(post);
-            openScreen("2nd_main", "b_collection_nav_btn");
+            openCollectionPostOrFolder(post);
           });
           card.addEventListener("keydown", (event) => {
             if (event.key !== "Enter" && event.key !== " ") return;
             if (event.target.closest("button")) return;
             event.preventDefault();
-            library_state.collectionSecondMainAggregate = null;
-            library_state.selectedCollectionPostPath = post.folder_path;
-            library_state.collectionActionLevel = "second";
-            replaceCurrentBrowserHistoryState();
-            selectLibraryPost(post, { loadFull: false });
-            renderSecondMain(post);
-            openScreen("2nd_main", "b_collection_nav_btn");
+            openCollectionPostOrFolder(post);
           });
-          card.addEventListener("dragstart", (event) => {
-            event.dataTransfer.effectAllowed = "move";
-            event.dataTransfer.setData("application/x-grok-q-collection-post", post.folder_path);
-            library_state.draggingCollectionPostPath = post.folder_path;
-            card.classList.add("dragging");
-          });
-          card.addEventListener("dragend", () => {
-            library_state.draggingCollectionPostPath = "";
-            card.classList.remove("dragging");
-            document.querySelectorAll(".collection_1st_card.drop-target")
-              .forEach((node) => node.classList.remove("drop-target"));
-          });
+          card.addEventListener("dragstart", event => beginCollectionDrag(event, card, post.folder_path, false));
+          card.addEventListener("dragend", endCollectionDrag);
           return applyCollectionGridRenderData(card, key, hash);
         },
       };
     });
     replaceCardListChildren(grid, slots);
+    bindCollectionGridDrop(grid, collection);
+  }
+
+  function bindCollectionGridDrop(grid, collection) {
     grid.ondragover = (event) => {
+      if (collectionDrag?.group) {
+        const target = library_state.selectedCollectionGroupPath;
+        if (target && target !== collectionDrag.parent && target !== collectionDrag.path && !target.startsWith(collectionDrag.path + "/")) {
+          event.preventDefault();
+          event.dataTransfer.dropEffect = "move";
+        }
+        return;
+      }
       if (!library_state.draggingCollectionPostPath && !dataTransferHasType(event, "application/x-grok-q-collection-post")) return;
       event.preventDefault();
       const slotNumber = collectionGridSlotFromPointer(grid, event);
@@ -990,11 +1158,20 @@
       grid.querySelectorAll(".drop-target").forEach((node) => node.classList.remove("drop-target"));
     };
     grid.ondrop = (event) => {
+      if (collectionDrag?.group) {
+        event.preventDefault();
+        const path = collectionDrag.path;
+        const target = library_state.selectedCollectionGroupPath;
+        endCollectionDrag();
+        if (target) moveCollectionCardToCategory(path, collection.path, target)
+          .catch(error => showErrorPanel("Move failed", error.message));
+        return;
+      }
       if (!library_state.draggingCollectionPostPath && !dataTransferHasType(event, "application/x-grok-q-collection-post")) return;
       event.preventDefault();
       const slotNumber = collectionGridSlotFromPointer(grid, event);
       const draggedPath = event.dataTransfer.getData("application/x-grok-q-collection-post") || library_state.draggingCollectionPostPath;
-      library_state.draggingCollectionPostPath = "";
+      endCollectionDrag();
       grid.querySelectorAll(".drop-target").forEach((node) => node.classList.remove("drop-target"));
       moveCollectionPostToSlot(
         draggedPath,
