@@ -137,4 +137,136 @@ with tempfile.TemporaryDirectory(prefix="grok-media-import-") as temporary:
     drop(other, "holiday.png")
     server.scan_library(library)
     assert (other / "holiday/holiday.png").is_file()
+
+    # Fresh files are adopted immediately; partial downloads are left alone.
+    fresh = folder("collection/cat/fresh")
+    (fresh / "now.png").write_bytes(b"synthetic")
+    partials = ["a.png.crdownload", "b.mp4.part", "c.png.PARTIAL", "d.tmp", "e.png.download"]
+    for name in partials:
+        (fresh / name).write_bytes(b"synthetic")
+        assert server.is_partial_download_name(name) and server.media_file_is_busy(fresh / name)
+    bundle = folder("collection/cat/fresh/clip.mp4.download")
+    (bundle / "clip.mp4").write_bytes(b"synthetic")
+    deep_bundle = folder("collection/cat/item/261229_150000/deep.mp4.download")
+    (deep_bundle / "deep.mp4").write_bytes(b"synthetic")
+    server.scan_library(library)
+    assert (fresh / "now/now.png").is_file()
+    for name in partials:
+        assert (fresh / name).is_file(), name
+    for target in (bundle, deep_bundle):
+        assert not subfolders(target) and not (target / "post.json").exists(), target
+
+    # A busy (still copying) file is skipped, then adopted once the marker clears.
+    real_busy = server.media_file_is_busy
+    busy_names = {"copying.png", "day.png", "nested.png"}
+    server.media_file_is_busy = lambda path, stat=None: path.name in busy_names or real_busy(path, stat)
+    busy_parents = [(fresh, "copying.png"), (upload_day, "day.png")]
+    deep = folder("collection/cat/item/holder2/deeper", folder_role="container", items=[])
+    busy_parents.append((deep, "nested.png"))
+    for parent, name in busy_parents:
+        (parent / name).write_bytes(b"synthetic")
+    server.scan_library(library)
+    for parent, name in busy_parents:
+        assert (parent / name).is_file(), name
+        assert not (parent / Path(name).stem).exists(), name
+    busy_names.clear()
+    server.scan_library(library)
+    server.media_file_is_busy = real_busy
+    for parent, name in busy_parents:
+        assert (parent / Path(name).stem / name).is_file(), name
+
+    # macOS marker decoding (FinderInfo reader mocked off macOS).
+    class FakeStat:
+        def __init__(self, birth):
+            self.st_birthtime = birth
+    real_info = server._macos_finder_info
+    probe = fresh / "now/now.png"
+    server._macos_finder_info = lambda path: b"brokMACS" + bytes(24)
+    assert server._macos_finder_busy(probe, FakeStat(time.time()))
+    server._macos_finder_info = lambda path: b""
+    assert server._macos_finder_busy(probe, FakeStat(-753578704.0))
+    assert server._macos_finder_busy(probe, FakeStat(443779200.0))
+    assert not server._macos_finder_busy(probe, FakeStat(time.time()))
+    def broken(path):
+        raise OSError("no xattr")
+    server._macos_finder_info = broken
+    assert not server._macos_finder_busy(probe, FakeStat(time.time()))
+    server._macos_finder_info = real_info
+
+    # Windows exclusive-open check (kernel32 mocked).
+    import ctypes
+    invalid = ctypes.c_void_p(-1).value
+    class FakeKernel:
+        def __init__(self, handle):
+            self.handle, self.closed, self.args = handle, [], None
+        def CreateFileW(self, *args):
+            self.args = args
+            return self.handle
+        def CloseHandle(self, handle):
+            self.closed.append(handle)
+    real_kernel, real_error = server._windows_kernel32, server._windows_last_error
+    for handle, error, expected in ((invalid, 32, True), (invalid, 33, True), (invalid, 5, False), (1234, 0, False)):
+        fake = FakeKernel(handle)
+        server._windows_kernel32 = lambda fake=fake: fake
+        server._windows_last_error = lambda error=error: error
+        assert server._windows_file_busy(probe) is expected, (handle, error)
+        assert fake.args[1:3] == (0x80000000, 0) and fake.args[4] == 3
+        assert fake.closed == ([] if handle == invalid else [handle])
+    server._windows_kernel32, server._windows_last_error = real_kernel, real_error
+
+    # The download button organizes files saved inside the library right away.
+    import base64
+    data_url = "data:image/png;base64," + base64.b64encode(b"synthetic").decode()
+    destination = folder("collection/cat/downloads")
+    server.choose_download_folder = lambda current="": str(destination)
+    real_scan, real_unlocked = server.scan_library, server.scan_library_unlocked
+    def no_scan(*args, **kwargs):
+        raise AssertionError("download must not run a full scan")
+    server.scan_library = server.scan_library_unlocked = no_scan
+    result = server.download_library_items({"items": [{"file": "261230_020000.png", "url": data_url}]})
+    made = destination / "261230_020000"
+    assert (made / "261230_020000.png").is_file() and (made / "post.json").is_file()
+    assert result["items"][0]["path"] == str(made / "261230_020000.png"), result
+    assert result["items"][0]["folder_path"] == "collection/cat/downloads/261230_020000"
+    assert server.library_index.get_post(library, "collection/cat/downloads/261230_020000")
+    assert not [entry for entry in destination.iterdir() if entry.name.endswith(".part")]
+
+    written = []
+    def fake_remote(url, target, api_key=""):
+        written.append(target.name)
+        assert not (destination / "remote.png").exists()
+        target.write_bytes(b"synthetic")
+        return {}
+    real_remote = server.download_remote_file
+    server.download_remote_file = fake_remote
+    server.download_library_items({"items": [{"file": "remote.png", "url": "https://example.invalid/remote.png"}]})
+    assert written[0].startswith(".") and written[0].endswith(".part"), written
+    assert (destination / "remote/remote.png").is_file()
+    def failing_remote(url, target, api_key=""):
+        target.write_bytes(b"half")
+        raise OSError("cut")
+    server.download_remote_file = failing_remote
+    try:
+        server.download_library_items({"items": [{"file": "cut.png", "url": "https://example.invalid/cut.png"}]})
+        raise AssertionError("expected failure")
+    except RuntimeError:
+        pass
+    assert not [entry for entry in destination.iterdir() if entry.name.endswith(".part") or entry.name == "cut.png"]
+    server.download_remote_file = real_remote
+
+    server.choose_download_folder = lambda current="": str(upload_day)
+    server.download_library_items({"items": [{"file": "up.png", "url": data_url}]})
+    assert server.read_json(upload_day / "up/post.json")["mode"] == "upload"
+    assert server.loose_media_area_for_folder(library, library / "created") == "created"
+    assert server.loose_media_area_for_folder(library, library / "reference") == "reference"
+    assert server.loose_media_area_for_folder(library, upload_day / "up") == ""
+    assert server.loose_media_area_for_folder(library, library) == ""
+
+    outside = sandbox / "outside"
+    outside.mkdir()
+    server.choose_download_folder = lambda current="": str(outside)
+    result = server.download_library_items({"items": [{"file": "out.png", "url": data_url}]})
+    assert result["items"][0] == {"id": data_url, "path": str(outside / "out.png"), "name": "out.png"}, result
+    assert [entry.name for entry in outside.iterdir()] == ["out.png"]
+    server.scan_library, server.scan_library_unlocked = real_scan, real_unlocked
     print("Collection media import passed")

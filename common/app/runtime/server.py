@@ -21177,6 +21177,126 @@ def thumbnail_file_names(folder: Path, meta: dict | None = None) -> set[str]:
     return names
 
 
+PARTIAL_DOWNLOAD_SUFFIXES = (".crdownload", ".download", ".part", ".partial", ".tmp")
+
+# Finder marks an item that is still being copied with a magic creation date.
+# Classic kMagicBusyCreationDate = 0x4F3AFDB0 seconds since 1904-01-01, i.e.
+# 1946-02-14 00:34:56 (observed as local time, e.g. 08:34:56 UTC in PST).
+# Modern Finder uses CFAbsoluteTime -534528000 = 1984-01-24 08:00:00 UTC.
+FINDER_BUSY_CREATION_TIMES = (
+    0x4F3AFDB0 - 2082844800,  # -753578704: 1946-02-14 00:34:56 UTC
+    978307200 - 534528000,    # 443779200: 1984-01-24 08:00:00 UTC
+)
+_MACOS_GETXATTR = None
+_WINDOWS_KERNEL32 = None
+
+
+def is_partial_download_name(name: str) -> bool:
+    return str(name or "").lower().endswith(PARTIAL_DOWNLOAD_SUFFIXES)
+
+
+def is_safari_download_bundle(entry: Path) -> bool:
+    return entry.name.lower().endswith(".download")
+
+
+def _finder_busy_creation_times() -> set[int]:
+    values = set(FINDER_BUSY_CREATION_TIMES)
+    for local in (datetime(1946, 2, 14, 0, 34, 56), datetime(1984, 1, 24)):
+        try:
+            values.add(int(time.mktime(local.timetuple())))
+        except (OverflowError, ValueError, OSError):
+            pass
+    return values
+
+
+def _macos_finder_info(path: Path) -> bytes:
+    global _MACOS_GETXATTR
+    import ctypes
+    if _MACOS_GETXATTR is None:
+        getxattr = ctypes.CDLL(None, use_errno=True).getxattr
+        getxattr.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_void_p,
+                             ctypes.c_size_t, ctypes.c_uint32, ctypes.c_int]
+        getxattr.restype = ctypes.c_ssize_t
+        _MACOS_GETXATTR = getxattr
+    buffer = ctypes.create_string_buffer(32)
+    # XATTR_NOFOLLOW = 0x0001
+    size = _MACOS_GETXATTR(os.fsencode(str(path)), b"com.apple.FinderInfo", buffer, 32, 0, 1)
+    return buffer.raw[:size] if size > 0 else b""
+
+
+def _macos_finder_busy(path: Path, stat=None) -> bool:
+    try:
+        stat = stat if stat is not None else path.stat()
+        birthtime = getattr(stat, "st_birthtime", None)
+        if birthtime is not None:
+            birth = int(birthtime)
+            # Python on macOS reports pre-1970 birth times wrapped as unsigned 64-bit,
+            # rounded to the nearest float (steps of 2048 seconds).
+            wrapped = birth >= 2 ** 63
+            if wrapped:
+                birth -= 2 ** 64
+            for value in _finder_busy_creation_times():
+                if birth == value or (wrapped and value < 0 and abs(birth - value) <= 1024):
+                    return True
+    except Exception:
+        pass
+    try:
+        info = _macos_finder_info(path)
+    except Exception:
+        return False
+    if len(info) < 8:
+        return False
+    file_type = info[:4]
+    # Finder copy marker, or the classic busy type range 'bzy ' .. 'bzy?'.
+    return info[:8] == b"brokMACS" or b"bzy " <= file_type <= b"bzy?"
+
+
+def _windows_kernel32():
+    global _WINDOWS_KERNEL32
+    if _WINDOWS_KERNEL32 is None:
+        import ctypes
+        from ctypes import wintypes
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p,
+                                         wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+        kernel32.CreateFileW.restype = wintypes.HANDLE
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel32.CloseHandle.restype = wintypes.BOOL
+        _WINDOWS_KERNEL32 = kernel32
+    return _WINDOWS_KERNEL32
+
+
+def _windows_last_error() -> int:
+    import ctypes
+    return ctypes.get_last_error()
+
+
+def _windows_file_busy(path: Path) -> bool:
+    import ctypes
+    kernel32 = _windows_kernel32()
+    generic_read, open_existing, attribute_normal = 0x80000000, 3, 0x80
+    handle = kernel32.CreateFileW(str(path), generic_read, 0, None, open_existing, attribute_normal, None)
+    if handle is None or handle == ctypes.c_void_p(-1).value:
+        # ERROR_SHARING_VIOLATION = 32, ERROR_LOCK_VIOLATION = 33
+        return _windows_last_error() in (32, 33)
+    kernel32.CloseHandle(handle)
+    return False
+
+
+def media_file_is_busy(path: Path, stat=None) -> bool:
+    """True when the file is still being copied or downloaded. Never waits."""
+    try:
+        if is_partial_download_name(path.name):
+            return True
+        if sys.platform == "darwin":
+            return _macos_finder_busy(path, stat)
+        if os.name == "nt":
+            return _windows_file_busy(path)
+    except Exception:
+        return False
+    return False
+
+
 def collection_structure_path(path: str) -> bool:
     parts = Path(path.replace("\\", "/")).parts
     return bool(parts and parts[0] == "collection" and len(parts) <= 4)
@@ -21189,6 +21309,12 @@ def media_items_in_folder(root: Path, folder: Path, rel_folder: str, meta: dict 
     items = []
     used_item_ids: set[str] = set()
     thumb_names = thumbnail_file_names(folder, meta)
+    raw_items = meta.get("items") if isinstance(meta, dict) else None
+    registered = {
+        _nfc(Path(str(raw.get("file") or "")).name)
+        for raw in (raw_items if isinstance(raw_items, list) else [])
+        if isinstance(raw, dict) and raw.get("file")
+    }
     for entry in sorted_entries(folder):
         if not entry.is_file():
             continue
@@ -21201,6 +21327,9 @@ def media_items_in_folder(root: Path, folder: Path, rel_folder: str, meta: dict 
             continue
         rel = f"{rel_folder}/{entry.name}".strip("/")
         stat = entry.stat()
+        # Leave files still being copied unregistered so a later refresh adopts them.
+        if _nfc(entry.name) not in registered and media_file_is_busy(entry, stat):
+            continue
         mime_type = mimetypes.guess_type(entry.name)[0] or f"{media_type}/{extension_for(entry.name)}"
         item = {
             # Normalize to NFC: macOS reports accented/Hangul file names as NFD, but
@@ -21578,7 +21707,7 @@ def post_from_folder(root: Path, folder: Path, context: dict, *, restoring: bool
 
 
 def scan_post_tree(root: Path, folder: Path, context: dict, depth: int = 0) -> list[dict]:
-    if depth > 5:
+    if depth > 5 or is_safari_download_bundle(folder):
         return []
     posts = []
     post = post_from_folder(root, folder, context)
@@ -21741,7 +21870,7 @@ def scan_collection_folders(root: Path) -> list[dict]:
 
     collections = []
     for entry in sorted_entries(collection_root):
-        if not entry.is_dir():
+        if not entry.is_dir() or is_safari_download_bundle(entry):
             continue
         collection_path = f"collection/{entry.name}"
         collection = {
@@ -21978,7 +22107,7 @@ def indexed_collection_headers_match_disk(root: Path, collections: list[dict]) -
         disk_paths = {
             normalize_unicode_text(f"collection/{entry.name}")
             for entry in collection_root.iterdir()
-            if entry.is_dir()
+            if entry.is_dir() and not is_safari_download_bundle(entry)
         } if collection_root.exists() else set()
     except OSError:
         # A temporarily unavailable removable drive must not make us discard its last index.
@@ -22092,10 +22221,13 @@ def _loose_media_in_place_kind(root: Path, folder: Path, area: str, meta, entrie
     return "card"
 
 
-def _adopt_loose_media_in_folder(root: Path, folder: Path, area: str) -> int:
+def _adopt_loose_media_in_folder(root: Path, folder: Path, area: str, adopted_files: dict | None = None) -> int:
     """Move loose media files dropped via Finder directly into a library folder
-    into their own card folders so scan_library recognizes each as a post."""
-    if folder.is_symlink() or not folder.is_dir():
+    into their own card folders so scan_library recognizes each as a post.
+    When given, adopted_files maps each original file name to its final path."""
+    if folder.is_symlink() or not folder.is_dir() or is_safari_download_bundle(folder):
+        return 0
+    if sys.platform == "darwin" and _macos_finder_busy(folder):
         return 0
     adopted = 0
     entries = sorted_entries(folder)
@@ -22104,13 +22236,12 @@ def _adopt_loose_media_in_folder(root: Path, folder: Path, area: str) -> int:
     thumb_names = {_nfc(name) for name in thumbnail_file_names(folder, meta if isinstance(meta, dict) else None)}
     in_place = _loose_media_in_place_kind(root, folder, area, meta, entries)
     pending: list[dict] = []
-    now = time.time()
     for entry in entries:
         try:
             if entry.is_symlink() or not entry.is_file():
                 continue
             name = entry.name
-            if name.startswith(".") or is_apple_metadata_file_name(name):
+            if name.startswith(".") or is_apple_metadata_file_name(name) or is_partial_download_name(name):
                 continue
             media_type = media_type_for_name(name)
             if not media_type:
@@ -22120,7 +22251,7 @@ def _adopt_loose_media_in_folder(root: Path, folder: Path, area: str) -> int:
             if media_type == "image" and (_nfc(name) in thumb_names or is_grok_preview_image_file_name(name)):
                 continue
             stat = entry.stat()
-            if stat.st_size <= 0:
+            if stat.st_size <= 0 or media_file_is_busy(entry, stat):
                 continue
             if in_place:
                 pending.append({
@@ -22178,6 +22309,8 @@ def _adopt_loose_media_in_folder(root: Path, folder: Path, area: str) -> int:
                 post["build_upload_card"] = True
             write_json(target_dir / "post.json", post_json_from_post(post))
             adopted += 1
+            if adopted_files is not None:
+                adopted_files[name] = target_dir / name
         except OSError:
             continue
     if pending:
@@ -22193,8 +22326,67 @@ def _adopt_loose_media_in_folder(root: Path, folder: Path, area: str) -> int:
                 ))
             before = len(_loose_media_referenced_files(folder))
             register_discovered_media(folder, {"path": rel_folder}, pending, read_json(metadata_path, None))
-            adopted += max(0, len(_loose_media_referenced_files(folder)) - before)
+            after = _loose_media_referenced_files(folder)
+            adopted += max(0, len(after) - before)
+            if adopted_files is not None:
+                for item in pending:
+                    if _nfc(item["file"]) in after:
+                        adopted_files[item["file"]] = folder / item["file"]
     return adopted
+
+
+def _loose_media_walkable_dir(entry: Path) -> bool:
+    return (entry.is_dir() and not entry.is_symlink() and not entry.name.startswith(".")
+            and not is_safari_download_bundle(entry))
+
+
+def library_relative_folder(root: Path, folder: Path) -> Path | None:
+    """Return folder re-rooted under root when it lies inside root, else None."""
+    try:
+        root_parts = root.resolve().parts
+        folder_parts = folder.resolve().parts
+    except (OSError, RuntimeError):
+        return None
+    if len(folder_parts) < len(root_parts):
+        return None
+    fold = (lambda value: _nfc(value).casefold()) if os.name == "nt" or sys.platform == "darwin" else _nfc
+    if any(fold(left) != fold(right) for left, right in zip(root_parts, folder_parts)):
+        return None
+    current = root
+    for part in folder_parts[len(root_parts):]:
+        candidate = current / part
+        if not candidate.exists():
+            candidate = next((entry for entry in sorted_entries(current) if fold(entry.name) == fold(part)), candidate)
+        current = candidate
+    try:
+        if not os.path.samefile(current, folder):
+            return None
+    except OSError:
+        return None
+    return current
+
+
+def loose_media_area_for_folder(root: Path, folder: Path) -> str:
+    """Area adopt_loose_library_media would use for folder, or "" if it is not visited."""
+    try:
+        parts = folder.relative_to(root).parts
+    except ValueError:
+        return ""
+    if not parts:
+        return ""
+    area = parts[0]
+    chain = [root.joinpath(*parts[:index + 1]) for index in range(len(parts))]
+    if any(entry.is_symlink() for entry in chain):
+        return ""
+    if area in ("upload", "created", REFERENCE_DIRECTORY):
+        if len(parts) == 1:
+            return area
+        if area == "upload" and len(parts) == 2 and _loose_media_walkable_dir(folder) and not (folder / "post.json").exists():
+            return area
+        return ""
+    if area == "collection" and 2 <= len(parts) <= 7 and all(_loose_media_walkable_dir(entry) for entry in chain[1:]):
+        return "collection"
+    return ""
 
 
 def adopt_loose_library_media(root: Path) -> int:
@@ -22205,22 +22397,24 @@ def adopt_loose_library_media(root: Path) -> int:
         if area == "upload" and area_root.is_dir():
             # Date buckets (upload/YYYY-MM-DD) hold card folders; loose files there count too.
             for entry in sorted_entries(area_root):
-                if entry.is_dir() and not entry.is_symlink() and not entry.name.startswith(".") and not (entry / "post.json").exists():
+                if _loose_media_walkable_dir(entry) and not (entry / "post.json").exists():
                     adopted += _adopt_loose_media_in_folder(root, entry, area)
 
     def walk_collection(folder: Path, depth: int) -> None:
         nonlocal adopted
         if depth > 6 or folder.is_symlink() or not folder.is_dir():
             return
+        if sys.platform == "darwin" and _macos_finder_busy(folder):
+            return
         adopted += _adopt_loose_media_in_folder(root, folder, "collection")
         for entry in sorted_entries(folder):
-            if entry.is_dir() and not entry.is_symlink() and not entry.name.startswith("."):
+            if _loose_media_walkable_dir(entry):
                 walk_collection(entry, depth + 1)
 
     collection_root = root / "collection"
     if collection_root.is_dir():
         for entry in sorted_entries(collection_root):
-            if entry.is_dir() and not entry.is_symlink() and not entry.name.startswith("."):
+            if _loose_media_walkable_dir(entry):
                 walk_collection(entry, 1)
     # Stale binary upload temp files (crashed/aborted uploads) older than a day.
     temp_dir = root / "upload" / ".binary_tmp"
@@ -22305,7 +22499,7 @@ def indexed_collection_headers(root: Path) -> list[dict]:
     collection_sort = settings.get("collection_sort") if isinstance(settings.get("collection_sort"), dict) else {}
     result = []
     for entry in sorted_entries(collection_root):
-        if not entry.is_dir():
+        if not entry.is_dir() or is_safari_download_bundle(entry):
             continue
         path = f"collection/{entry.name}"
         result.append({
@@ -25160,6 +25354,7 @@ def download_library_items(payload: dict) -> dict:
     if not output_dir.exists() or not output_dir.is_dir():
         raise RuntimeError("Selected download folder does not exist.")
     root = library_root()
+    library_folder = library_relative_folder(root, output_dir) if root else None
     saved: list[dict] = []
     failed: list[dict] = []
     seen: set[str] = set()
@@ -25169,23 +25364,43 @@ def download_library_items(payload: dict) -> dict:
         if not url or key in seen:
             continue
         seen.add(key)
+        part_path = None
         try:
             filename = download_payload_filename(item, url)
             target = unique_path(output_dir / filename)
             local_source = local_media_source_from_url(root, url) if root else None
+            if library_folder is not None:
+                # Hidden partial file: the library scanner never sees it half written.
+                part_path = output_dir / f".{uuid.uuid4().hex}.part"
+            write_target = part_path or target
             if local_source:
-                shutil.copy2(local_source, target)
+                shutil.copy2(local_source, write_target)
             elif url.startswith("data:"):
-                target.write_bytes(decode_data_url(url))
+                write_target.write_bytes(decode_data_url(url))
             elif url.startswith("http://") or url.startswith("https://"):
-                download_remote_file(url, target)
+                download_remote_file(url, write_target)
             else:
                 raise RuntimeError("Unsupported download URL.")
+            if part_path is not None:
+                target = unique_path(target)
+                os.replace(part_path, target)
+                part_path = None
             saved.append({"id": key, "path": str(target), "name": target.name})
         except Exception as exc:
             failed.append({"id": key, "error": str(exc)})
+        finally:
+            if part_path is not None:
+                try:
+                    part_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
     if not saved and failed:
         raise RuntimeError(f"No items were downloaded. {failed[0]['error']}")
+    if saved and root and library_folder is not None:
+        try:
+            adopt_downloaded_library_items(root, library_folder, output_dir, saved)
+        except Exception as exc:
+            log_event(f"download_library_items adoption failed: {exc}")
     return {
         "ok": True,
         "cancelled": False,
@@ -25195,6 +25410,28 @@ def download_library_items(payload: dict) -> dict:
         "items": saved,
         "failed": failed[:20],
     }
+
+
+def adopt_downloaded_library_items(root: Path, folder: Path, output_dir: Path, saved: list[dict]) -> None:
+    adopted_files: dict = {}
+    with LIBRARY_SCAN_LOCK:
+        area = loose_media_area_for_folder(root, folder)
+        if not area:
+            return
+        _adopt_loose_media_in_folder(root, folder, area, adopted_files)
+    if not adopted_files:
+        return
+    for entry in saved:
+        final = adopted_files.get(Path(entry["path"]).name)
+        if final is None:
+            continue
+        entry["path"] = str(output_dir / final.relative_to(folder))
+        entry["name"] = final.name
+        entry["folder_path"] = final.parent.relative_to(root).as_posix()
+    # refresh_library_index_paths may take LIBRARY_SCAN_LOCK, so call it after releasing.
+    refresh_library_index_paths(root, list(dict.fromkeys(
+        final.parent.relative_to(root).as_posix() for final in adopted_files.values()
+    )))
 
 
 def decode_data_url(data_url: str) -> bytes:
