@@ -26,6 +26,18 @@ const fs=require("node:fs");
  async function drag(from,to,edge=.5,hover=false){
   await point(from);await p.mouse.down();await p.mouse.move(444,200,{steps:10});
   if(hover){await point('[data-collection-path="collection/b"]');await p.waitForSelector('.collection_group_preview',{timeout:1800})}
+  if (hover) {
+    const styles = require('node:path').resolve(__dirname, '../common/app/web/styles');
+    const css = await p.addStyleTag({content: ['base.css', 'collection.css']
+      .map(name => fs.readFileSync(require('node:path').join(styles, name), 'utf8')).join('\n')});
+    const typography = await p.evaluate(() => ['.preview-hidden', '.collection_group_preview'].map(selector => {
+      const title = document.querySelector(selector + ' .collection_1st_card .collection_folder_copy strong');
+      const style = getComputedStyle(title);
+      return [style.fontFamily, style.fontSize, style.fontWeight, style.textAlign, style.lineHeight];
+    }));
+    assert.deepEqual(typography[1], typography[0]);
+    await css.evaluate(node => node.remove());
+  }
   await point(to,edge);await p.mouse.up();
  }
  const group=n=>'[data-group-path$="/G'+n+'"]';

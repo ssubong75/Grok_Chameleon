@@ -633,6 +633,19 @@
     if (drag.refresh) renderCollectionFolders();
   }
 
+  function createCollectionGroupCard(item) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "collection_1st_card";
+    const copy = document.createElement("span");
+    copy.className = "collection_folder_copy";
+    const title = document.createElement("strong");
+    title.textContent = readableName(item.folderName) || item.title || "Group";
+    copy.append(title);
+    button.append(copy);
+    return { button, title };
+  }
+
   function previewGroupTargets(collection, card) {
     const drag = collectionDrag;
     if (!drag || drag.hover === card) return;
@@ -656,10 +669,7 @@
         const preview = document.createElement("div");
         preview.className = "collection_group_list collection_group_preview";
         for (const group of collectionGroups(collection)) {
-          const target = document.createElement("button");
-          target.type = "button";
-          target.className = "collection_1st_card";
-          target.textContent = readableName(group.folderName) || group.title || "Group";
+          const { button: target } = createCollectionGroupCard(group);
           bindCollectionGroupDrop(target, collection, group.folder_path);
           preview.append(target);
         }
@@ -925,15 +935,8 @@
       groupList.replaceChildren();
       if (collection) {
         for (const item of collectionGroups(collection)) {
-          const button = document.createElement("button");
-          button.type = "button";
-          button.className = `collection_1st_card${library_state.selectedCollectionGroupPath === item.folder_path ? " active" : ""}`;
-          const copy = document.createElement("span");
-          copy.className = "collection_folder_copy";
-          const title = document.createElement("strong");
-          title.textContent = readableName(item.folderName) || item.title || "Group";
-          copy.append(title);
-          button.append(copy);
+          const { button, title } = createCollectionGroupCard(item);
+          button.classList.toggle("active", library_state.selectedCollectionGroupPath === item.folder_path);
           button.addEventListener("click", (event) => {
             library_state.selectedCollectionGroupPath = item.folder_path;
             library_state.selectedCollectionPostPath = "";
