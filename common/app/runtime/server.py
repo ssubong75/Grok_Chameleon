@@ -21146,7 +21146,11 @@ def thumbnail_for_video(folder: Path, rel_folder: str, video_name: str) -> dict:
     return {}
 
 
-def thumbnail_file_names(folder: Path, meta: dict | None = None, *, infer_by_stem: bool = True) -> set[str]:
+def thumbnail_file_names(folder: Path, meta: dict | None = None) -> set[str]:
+    return _thumbnail_file_names(folder, meta, infer_by_stem=True)
+
+
+def _thumbnail_file_names(folder: Path, meta: dict | None, *, infer_by_stem: bool) -> set[str]:
     video_names = [
         entry.name
         for entry in sorted_entries(folder)
@@ -22070,7 +22074,7 @@ def _adopt_loose_media_in_folder(root: Path, folder: Path, area: str) -> int:
                    and meta.get("folder_role") not in {"collection_group", "container"}
                    and meta.get("mode") != "folder")
     referenced = _loose_media_referenced_files(folder)
-    thumb_names = {_nfc(name) for name in thumbnail_file_names(folder, meta if isinstance(meta, dict) else None, infer_by_stem=not in_item)}
+    thumb_names = {_nfc(name) for name in _thumbnail_file_names(folder, meta if isinstance(meta, dict) else None, infer_by_stem=not in_item)}
     now = time.time()
     for entry in entries:
         try:
