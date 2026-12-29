@@ -22047,6 +22047,54 @@ def _loose_media_referenced_files(folder: Path) -> set[str]:
     return names
 
 
+LOOSE_MEDIA_STAMP_RE = re.compile(r"(\d{6}_\d{6})(?:_\d+)?")
+
+
+def _loose_media_in_place_kind(root: Path, folder: Path, area: str, meta, entries: list[Path]) -> str:
+    """Return "card" or "stamp" when loose media belongs in this folder itself."""
+    if area != "collection":
+        return ""
+    rel_folder = folder.relative_to(root).as_posix()
+    parts = Path(rel_folder).parts
+    metadata_path = folder / "post.json"
+    if len(parts) <= 2 or metadata_path.is_symlink():
+        return ""
+    stamp = LOOSE_MEDIA_STAMP_RE.fullmatch(folder.name)
+    if not metadata_path.exists():
+        if not stamp:
+            return ""
+        try:
+            started = datetime.strptime(stamp.group(1), "%y%m%d_%H%M%S")
+        except ValueError:
+            return ""
+        # The editor names the file right after the folder, without the folder's _N suffix.
+        wanted = {stamp.group(1), (started + timedelta(seconds=1)).strftime("%y%m%d_%H%M%S")}
+        for entry in entries:
+            match = LOOSE_MEDIA_STAMP_RE.fullmatch(file_stem(entry.name))
+            if (match and match.group(1) in wanted and media_type_for_name(entry.name)
+                    and not entry.is_symlink() and entry.is_file()):
+                return "stamp"
+        return ""
+    if not isinstance(meta, dict) or not isinstance(meta.get("items"), list):
+        return ""
+    if meta.get("folder_role") or str(meta.get("mode") or "").lower() in {"folder", "collection_group_item"}:
+        return ""
+    media = media_items_from_meta(root, folder, rel_folder, meta)
+    if not media:
+        return ""
+    # Collection item folders hold cards; only treat one as a card when named like one.
+    parent_meta = read_json(folder.parent / "post.json", {}) if len(parts) > 3 else {}
+    parent_meta = parent_meta if isinstance(parent_meta, dict) else {}
+    item_level = (len(parts) == 3 or parent_meta.get("folder_role") == "collection_group"
+                  or parent_meta.get("mode") == "collection_group_item")
+    if item_level and not stamp:
+        name = _nfc(folder.name)
+        stems = {safe_name(file_stem(str(item.get("file") or "")), "media") for item in media if item.get("file")}
+        if not any(name == stem or re.fullmatch(re.escape(stem) + r"_\d+", name) for stem in stems):
+            return ""
+    return "card"
+
+
 def _adopt_loose_media_in_folder(root: Path, folder: Path, area: str) -> int:
     """Move loose media files dropped via Finder directly into a library folder
     into their own card folders so scan_library recognizes each as a post."""
@@ -22057,6 +22105,8 @@ def _adopt_loose_media_in_folder(root: Path, folder: Path, area: str) -> int:
     referenced = _loose_media_referenced_files(folder)
     meta = read_json(folder / "post.json", None)
     thumb_names = {_nfc(name) for name in thumbnail_file_names(folder, meta if isinstance(meta, dict) else None)}
+    in_place = _loose_media_in_place_kind(root, folder, area, meta, entries)
+    pending: list[dict] = []
     now = time.time()
     for entry in entries:
         try:
@@ -22077,6 +22127,18 @@ def _adopt_loose_media_in_folder(root: Path, folder: Path, area: str) -> int:
                 continue
             # Finder may still be copying a large file; wait until it is stable.
             if now - stat.st_mtime < LOOSE_MEDIA_MIN_AGE_SECONDS:
+                continue
+            if in_place:
+                pending.append({
+                    "item_id": _nfc(file_stem(name)),
+                    "type": media_type,
+                    "file": name,
+                    "mime_type": mimetypes.guess_type(name)[0] or f"{media_type}/{extension_for(name)}",
+                    "role": "result",
+                    "title": file_stem(name),
+                    "created_at": datetime.fromtimestamp(stat.st_mtime, timezone.utc).isoformat().replace("+00:00", "Z"),
+                    "size": stat.st_size,
+                })
                 continue
             stem = safe_name(file_stem(name), "media")
             folder_name = unique_directory_name(folder, stem)
@@ -22124,6 +22186,20 @@ def _adopt_loose_media_in_folder(root: Path, folder: Path, area: str) -> int:
             adopted += 1
         except OSError:
             continue
+    if pending:
+        rel_folder = folder.relative_to(root).as_posix()
+        with build_post_save_lock(folder):
+            metadata_path = folder / "post.json"
+            if in_place == "stamp" and not metadata_path.exists():
+                write_json(metadata_path, post_json_from_post(
+                    {}, post_id=folder.name, source="local", title=folder.name,
+                    created_at=pending[0]["created_at"], folder_path=rel_folder,
+                    collection=Path(rel_folder).parts[1],
+                    items=[],
+                ))
+            before = len(_loose_media_referenced_files(folder))
+            register_discovered_media(folder, {"path": rel_folder}, pending, read_json(metadata_path, None))
+            adopted += max(0, len(_loose_media_referenced_files(folder)) - before)
     return adopted
 
 
@@ -29552,7 +29628,8 @@ def register_detail_saved_video(payload: dict) -> dict:
                 items=[],
             )
         items = [dict(item) for item in post.get("items") or [] if isinstance(item, dict)]
-        if any(str(item.get("file") or "") == file_name for item in items):
+        existing = next((item for item in items if str(item.get("file") or "") == file_name), None)
+        if existing is not None and existing.get("relation"):
             pass
         else:
             item = {
@@ -29573,7 +29650,14 @@ def register_detail_saved_video(payload: dict) -> dict:
                 item["width"] = width
                 item["height"] = height
                 item["aspect_ratio"] = f"{width}:{height}"
-            write_json(post_file, {**post, "items": [*items, item], "updated_at": now_iso()})
+            if existing is not None:
+                # A library scan registered this file before the editor reported it.
+                item["item_id"] = existing.get("item_id") or item["item_id"]
+                item["created_at"] = existing.get("created_at") or item["created_at"]
+                existing.update(item)
+            else:
+                items.append(item)
+            write_json(post_file, {**post, "items": items, "updated_at": now_iso()})
     refresh_library_index_paths(root, [post_path])
     return current_library_snapshot(root)
 
