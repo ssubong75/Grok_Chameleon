@@ -21146,7 +21146,7 @@ def thumbnail_for_video(folder: Path, rel_folder: str, video_name: str) -> dict:
     return {}
 
 
-def thumbnail_file_names(folder: Path, meta: dict | None = None) -> set[str]:
+def thumbnail_file_names(folder: Path, meta: dict | None = None, *, infer_by_stem: bool = True) -> set[str]:
     video_names = [
         entry.name
         for entry in sorted_entries(folder)
@@ -21158,8 +21158,13 @@ def thumbnail_file_names(folder: Path, meta: dict | None = None) -> set[str]:
     for entry in sorted_entries(folder):
         if entry.is_file() and is_grok_preview_image_file_name(entry.name):
             names.add(entry.name)
+    # A registered image and a video can share a timestamp. Keep both originals.
+    originals = {_nfc(str(item.get("file") or "")) for item in (meta or {}).get("items") or []
+                 if isinstance(item, dict)}
     for video_name in video_names:
         for candidate in thumbnail_candidates_for_video(video_name):
+            if _nfc(candidate) in originals or (not infer_by_stem and not file_stem(candidate).endswith(".thumb")):
+                continue
             if (folder / candidate).is_file():
                 names.add(candidate)
     raw_items = meta.get("items") if isinstance(meta, dict) else []
@@ -21289,8 +21294,9 @@ def media_items_from_meta(root: Path, folder: Path, rel_folder: str, meta) -> li
             thumbnail_url = media_url(f"{rel_folder}/{thumbnail}".strip("/"), thumbnail_path)
         elif media_type == "video" and file_name and (folder / file_name).exists():
             thumb = thumbnail_for_video(folder, rel_folder, file_name)
-            thumbnail = thumb.get("thumbnail") or ""
-            thumbnail_url = thumb.get("thumbnail_url") or ""
+            if thumb.get("thumbnail") in thumb_names:
+                thumbnail = thumb["thumbnail"]
+                thumbnail_url = thumb.get("thumbnail_url") or ""
         elif source_path and source_path.exists():
             thumbnail = ""
             thumbnail_url = ""
@@ -22048,15 +22054,23 @@ def _loose_media_referenced_files(folder: Path) -> set[str]:
 
 
 def _adopt_loose_media_in_folder(root: Path, folder: Path, area: str) -> int:
-    """Move loose media files dropped via Finder directly into a library folder
-    into their own card folders so scan_library recognizes each as a post."""
+    """Register downloads in existing collection items, or create cards in containers."""
     if folder.is_symlink() or not folder.is_dir():
         return 0
     adopted = 0
     entries = sorted_entries(folder)
+    metadata_path = folder / "post.json"
+    meta = read_json(metadata_path, None)
+    in_item = False
+    pending = []
+    if area == "collection" and len(folder.relative_to(root).parts) > 2:
+        if metadata_path.is_symlink() or (metadata_path.exists() and not isinstance(meta, dict)):
+            return 0
+        in_item = (isinstance(meta, dict)
+                   and meta.get("folder_role") not in {"collection_group", "container"}
+                   and meta.get("mode") != "folder")
     referenced = _loose_media_referenced_files(folder)
-    meta = read_json(folder / "post.json", None)
-    thumb_names = {_nfc(name) for name in thumbnail_file_names(folder, meta if isinstance(meta, dict) else None)}
+    thumb_names = {_nfc(name) for name in thumbnail_file_names(folder, meta if isinstance(meta, dict) else None, infer_by_stem=not in_item)}
     now = time.time()
     for entry in entries:
         try:
@@ -22078,6 +22092,21 @@ def _adopt_loose_media_in_folder(root: Path, folder: Path, area: str) -> int:
             # Finder may still be copying a large file; wait until it is stable.
             if now - stat.st_mtime < LOOSE_MEDIA_MIN_AGE_SECONDS:
                 continue
+            stamp = datetime.fromtimestamp(stat.st_mtime, timezone.utc).isoformat().replace("+00:00", "Z")
+            mime_type = mimetypes.guess_type(name)[0] or f"{media_type}/{extension_for(name)}"
+            item = {
+                "item_id": _nfc(file_stem(name)),
+                "type": media_type,
+                "file": name,
+                "mime_type": mime_type,
+                "role": "source" if area == "upload" else "result",
+                "title": file_stem(name),
+                "created_at": stamp,
+                "size": stat.st_size,
+            }
+            if in_item:
+                pending.append(item)
+                continue
             stem = safe_name(file_stem(name), "media")
             folder_name = unique_directory_name(folder, stem)
             if _nfc(folder_name) == _nfc(name):
@@ -22093,8 +22122,6 @@ def _adopt_loose_media_in_folder(root: Path, folder: Path, area: str) -> int:
                     pass
                 continue
             rel_folder = target_dir.relative_to(root).as_posix()
-            stamp = datetime.fromtimestamp(stat.st_mtime, timezone.utc).isoformat().replace("+00:00", "Z")
-            mime_type = mimetypes.guess_type(name)[0] or f"{media_type}/{extension_for(name)}"
             parts = Path(rel_folder).parts
             post = {
                 "post_id": folder_name,
@@ -22107,16 +22134,7 @@ def _adopt_loose_media_in_folder(root: Path, folder: Path, area: str) -> int:
                 "folder_path": rel_folder,
                 "collection": parts[1] if area == "collection" and len(parts) > 1 else None,
                 "representative": name,
-                "items": [{
-                    "item_id": _nfc(file_stem(name)),
-                    "type": media_type,
-                    "file": name,
-                    "mime_type": mime_type,
-                    "role": "source" if area == "upload" else "result",
-                    "title": file_stem(name),
-                    "created_at": stamp,
-                    "size": stat.st_size,
-                }],
+                "items": [item],
             }
             if area == "upload":
                 post["build_upload_card"] = True
@@ -22124,6 +22142,11 @@ def _adopt_loose_media_in_folder(root: Path, folder: Path, area: str) -> int:
             adopted += 1
         except OSError:
             continue
+    if pending:
+        context = {"path": folder.relative_to(root).as_posix()}
+        updated = register_discovered_media(folder, context, pending, meta)
+        if isinstance(updated.get("items"), list) and isinstance(meta.get("items", []), list):
+            adopted += max(0, len(updated["items"]) - len(meta.get("items", [])))
     return adopted
 
 
