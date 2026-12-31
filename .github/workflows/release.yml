@@ -658,7 +658,7 @@ jobs:
 
   build-macos:
     if: github.event_name == 'push'
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 35
     outputs:
       input_sha256: ${{ steps.macos_input.outputs.sha256 }}
@@ -1464,7 +1464,7 @@ jobs:
           echo "mac-digest=$mac_remote"
 
   verify-published-macos:
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 35
     needs:
       - publish
