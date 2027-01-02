@@ -2627,6 +2627,7 @@ function attachObjectEvents(object) {
       startPoint,
       metrics,
       moved: false,
+      clampCrop: currentTool === "crop" && object.type === "crop" && event.shiftKey,
     };
     object.el.setPointerCapture?.(event.pointerId);
   });
@@ -2851,8 +2852,13 @@ function rotateObject(object, event) {
 function moveObject(object, event) {
   const point = boardPoint(event, { clamp: false });
   const startPoint = objectDrag.startPoint || point;
-  const left = objectDrag.metrics.left + point.x - startPoint.x;
-  const top = objectDrag.metrics.top + point.y - startPoint.y;
+  let left = objectDrag.metrics.left + point.x - startPoint.x;
+  let top = objectDrag.metrics.top + point.y - startPoint.y;
+  if (objectDrag.clampCrop) {
+    const { width, height } = boardSize();
+    left = clampValue(left, 0, Math.max(0, width - objectDrag.metrics.width));
+    top = clampValue(top, 0, Math.max(0, height - objectDrag.metrics.height));
+  }
   object.el.style.left = `${left}px`;
   object.el.style.top = `${top}px`;
   syncObjectRecord(object);
